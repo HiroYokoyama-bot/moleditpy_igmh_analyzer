@@ -30,13 +30,18 @@ class FakePlotter:
     def __init__(self):
         self.actors = {}
 
-    def add_mesh(self, mesh, name, **_kwargs):
+    def add_mesh(self, mesh, name, **kwargs):
         assert mesh.n_points > 0
         self.actors[name] = mesh
+        if kwargs.get("show_scalar_bar"):
+            self._sb_id = getattr(self, "_sb_id", 0) + 1
+            self.actors[f"vtkScalarBarActor(Addr={self._sb_id})"] = MagicMock()
         return MagicMock()
 
     def remove_actor(self, name, render=True):
         self.actors.pop(name, None)
+        for key in [k for k in self.actors if k.startswith("vtkScalarBarActor(")]:
+            self.actors.pop(key, None)
 
     def render(self):
         pass
@@ -111,7 +116,10 @@ def context(qapp):
         reset()
 
 
-def test_open_fragments_calculate_and_roundtrip(context, qapp):
+def test_open_fragments_calculate_and_roundtrip(context, qapp, tmp_path, monkeypatch):
+    from igmh_analyzer import igmh
+
+    monkeypatch.setattr(igmh, "CACHE_DIR", str(tmp_path / "cache"))
     context.menus["Extensions/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
@@ -128,6 +136,12 @@ def test_open_fragments_calculate_and_roundtrip(context, qapp):
     assert window.grid is not None
     assert "igmh_surface" in context.plotter.actors
     assert window.table.rowCount() == 6
+    assert window.cube_button.isEnabled()
+
+    # Scalar bar actor must not trigger a host redraw loop
+    assert not window.host_has_redrawn()
+    window.follow_host()
+    assert not window.host_has_redrawn()
 
     window.open_scatter()
     assert window._scatter is not None and window._scatter.isVisible()
@@ -139,4 +153,173 @@ def test_open_fragments_calculate_and_roundtrip(context, qapp):
     context.current_molecule = Chem.MolFromSmiles("C")
     window.follow_host()
     assert window.grid is None and window.table.rowCount() == 0
+    assert not window.cube_button.isEnabled()
+    window.close()
+
+
+def test_zero_actor_host_tracking(context, qapp):
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+
+    # Simulate 0 host actors at tracking time, then host draws an actor
+    context.plotter.actors.clear()
+    window.note_molecule_actors()
+    assert not window.host_has_redrawn()
+    context.plotter.actors["atoms"] = pv.Actor()
+    assert window.host_has_redrawn()
+    window.close()
+
+
+def test_stale_worker_signals_ignored_after_stop(context, qapp, tmp_path, monkeypatch):
+    from igmh_analyzer import igmh
+
+    monkeypatch.setattr(igmh, "CACHE_DIR", str(tmp_path / "cache"))
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.start_calculation()
+    old_worker = window._worker
+    assert old_worker is not None
+    window._stop_worker()
+    assert window._worker is None
+
+    # Emitting signals from the stopped worker must have no effect
+    old_worker.finished_grid.emit(MagicMock())
+    old_worker.progressed.emit("stale", 0.5)
+    old_worker.failed.emit("stale error")
+    qapp.processEvents()
+    assert window.grid is None
+    window.close()
+
+
+def test_restore_preserves_color_range_and_colormap(context, qapp):
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    wfn_path = os.path.join(FOLDER, "water_dimer.wfn")
+    assert window.load_file(wfn_path)
+
+    # Set an initial narrow negative range where new cmin (-0.05) < old cmax (-0.02)
+    window.cmin_spin.setValue(-0.10)
+    window.cmax_spin.setValue(-0.02)
+
+    window.restore(
+        wfn_path,
+        fragments="1-3; 4-6",
+        options={
+            "color_min": -0.05,
+            "color_max": 0.05,
+            "colormap": "viridis",
+            "show_surface": False,
+        },
+    )
+    assert window.cmin_spin.value() == pytest.approx(-0.05)
+    assert window.cmax_spin.value() == pytest.approx(0.05)
+    assert window.settings["color_min"] == pytest.approx(-0.05)
+    assert window.settings["color_max"] == pytest.approx(0.05)
+    assert window.cmap_choice.currentData() == "viridis"
+    assert window.settings["colormap"] == "viridis"
+    assert not window.show_check.isChecked()
+    assert window.settings["show_surface"] is False
+    window.close()
+
+
+def test_color_range_invalid_and_scatter_no_3d_redraw(
+    context, qapp, tmp_path, monkeypatch
+):
+    from igmh_analyzer import igmh
+
+    monkeypatch.setattr(igmh, "CACHE_DIR", str(tmp_path / "cache"))
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+
+    # Invalid color range (cmin >= cmax) must not corrupt settings
+    old_min, old_max = window.settings["color_min"], window.settings["color_max"]
+    window.cmin_spin.setValue(old_max)
+    assert window.settings["color_min"] == old_min
+    assert window.settings["color_max"] == old_max
+    assert "less than" in window.status.text().lower()
+
+    # Changing scatter axis limits must not trigger a 3D draw()
+    window.open_scatter()
+    draw_spy = MagicMock(wraps=window.draw)
+    monkeypatch.setattr(window, "draw", draw_spy)
+    window._scatter.x_min.setValue(-0.04)
+    qapp.processEvents()
+    assert draw_spy.call_count == 0
+    window.close()
+
+
+def test_gui_disk_cache_and_exports(context, qapp, tmp_path, monkeypatch):
+    from igmh_analyzer import igmh
+
+    monkeypatch.setattr(igmh, "CACHE_DIR", str(tmp_path / "cache"))
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+
+    # First run: computes and populates cache
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert window.status.text().startswith("Done:")
+
+    # Second run: instant cache hit without spawning worker
+    window.start_calculation()
+    assert window._worker is None
+    assert "(cached)" in window.status.text()
+
+    # Export cube
+    cube_out = tmp_path / "out.cube"
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        lambda *_args, **_kwargs: (str(cube_out), ""),
+    )
+    window.export_cube()
+    assert cube_out.is_file() and cube_out.stat().st_size > 0
+
+    # Export atom table CSV
+    csv_out = tmp_path / "atoms.csv"
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        lambda *_args, **_kwargs: (str(csv_out), ""),
+    )
+    window.export_table_csv()
+    assert csv_out.is_file() and "dg_inter" in csv_out.read_text(encoding="utf-8")
+
+    # Scatter export CSV and image (including unsupported extension caught cleanly)
+    window.open_scatter()
+    scatter_csv = tmp_path / "scatter.csv"
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        lambda *_args, **_kwargs: (str(scatter_csv), ""),
+    )
+    window._scatter.export_csv()
+    assert scatter_csv.is_file()
+
+    bad_img = tmp_path / "scatter.unsupportedext"
+    crit = MagicMock()
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", crit)
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        lambda *_args, **_kwargs: (str(bad_img), ""),
+    )
+    window._scatter.save_image()
+    assert crit.call_count == 1
     window.close()

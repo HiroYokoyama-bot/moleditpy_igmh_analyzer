@@ -36,7 +36,7 @@ class ScatterWindow(QDialog):
         super().__init__(parent)
         self.setWindowTitle("IGMH 2D Scatter Plot (δg vs. sign(λ₂)ρ)")
         self.resize(680, 520)
-        self.options = dict(options)
+        self.options = settings.sanitize(options)
         self.grid = None
         self.source_name = ""
 
@@ -102,7 +102,7 @@ class ScatterWindow(QDialog):
 
     def set_data(self, grid, options, source_name=""):
         self.grid = grid
-        self.options = dict(options)
+        self.options = settings.sanitize(options)
         self.source_name = source_name
         for spin, key in (
             (self.x_min, "scatter_x_min"),
@@ -171,7 +171,7 @@ class ScatterWindow(QDialog):
             return
         try:
             self.figure.savefig(path, dpi=self.options["scatter_dpi"])
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.critical(self, "IGMH Analyzer", f"Could not save image:\n{exc}")
 
     def export_csv(self):
