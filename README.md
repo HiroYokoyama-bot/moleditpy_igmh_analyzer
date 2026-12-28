@@ -38,7 +38,7 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   than the product-rule gradient of wᵢρ; the sum rule
   Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 - Hirshfeld weights use spherically averaged free-atom densities for
-  H–Sr (Z = 1–38; heavier elements are being added) computed
+  H–La and Nd–Dy (Z = 1–57, 60–66; remaining elements are being added) computed
   independently for this plugin with PySCF, following the recipe
   published in the Multiwfn manual, section 6.3 (main group
   Z ≤ 18: UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC;
@@ -47,7 +47,7 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   integrating to exactly Z electrons. The raw radial densities are
   stored in `scripts/free_atom_radial_densities.npz` and can be
   refitted without PySCF; see
-  `scripts/generate_free_atom_densities.py`. For Z > 38 a documented
+  `scripts/generate_free_atom_densities.py`. For other elements a documented
   two-shell Slater-type fallback is used for now, so weights there
   are less quantitative.
 - Validation against Multiwfn 2026.12.26 binary output for the water

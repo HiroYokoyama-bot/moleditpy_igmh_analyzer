@@ -33,7 +33,7 @@ doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual sec. 3.23.6). This is a
 defined descriptor, not the product-rule gradient of wᵢρ, and the sum
 rule Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 Hirshfeld weights use spherically averaged free-atom densities for
-H–Sr (Z = 1–38; heavier elements are being added) computed
+H–La and Nd–Dy (Z = 1–57, 60–66; remaining elements are being added) computed
 independently for this plugin with PySCF, following the recipe
 published in the Multiwfn manual, section 6.3 (main group Z ≤ 18:
 UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC; transition
@@ -45,7 +45,8 @@ density table was read or copied. The raw radial densities are in
 rho_Z<z> in e/bohr^3, with method/spin/energy per element) and can
 be refitted without PySCF via
 `scripts/generate_free_atom_densities.py --refit`. A documented
-two-shell fallback is used for Z > 38 for now.
+two-shell fallback is used for the remaining elements for now
+(see `scripts/FREE_ATOM_DENSITIES.md`).
 
 Quantitative check against Multiwfn 2026.12.26 cube output for
 `water_dimer.wfn`, fragments 1-3 / 4-6, on the identical grid
