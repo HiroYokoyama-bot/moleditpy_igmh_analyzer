@@ -32,11 +32,20 @@ with the atomic gradient in the published special minus-sign form
 doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual sec. 3.23.6). This is a
 defined descriptor, not the product-rule gradient of wᵢρ, and the sum
 rule Σᵢ∇ρᵢᴴ = ∇ρ still holds.
-Hirshfeld weights use spherically averaged free-atom densities for H–Kr fitted
-to restricted Hartree–Fock atomic densities computed for this plugin with
-PySCF (aug-cc-pVQZ for Z ≤ 18, def2-TZVPP for 19 ≤ Z ≤ 36; see
-`scripts/generate_free_atom_densities.py`), with a documented two-shell
-fallback for Z > 36.
+Hirshfeld weights use spherically averaged free-atom densities for
+H–Sr (Z = 1–38; heavier elements are being added) computed
+independently for this plugin with PySCF, following the recipe
+published in the Multiwfn manual, section 6.3 (main group Z ≤ 18:
+UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC; transition
+metals: UHF/ANO-RCC in place of the unavailable UGBS; scalar
+relativistic SFX2C-1e for Z > 18 in place of DKH2). Only that
+published recipe was followed: no Multiwfn source code or atomic
+density table was read or copied. The raw radial densities are in
+`scripts/free_atom_radial_densities.npz` (shared r grid in bohr,
+rho_Z<z> in e/bohr^3, with method/spin/energy per element) and can
+be refitted without PySCF via
+`scripts/generate_free_atom_densities.py --refit`. A documented
+two-shell fallback is used for Z > 38 for now.
 
 Quantitative check against Multiwfn 2026.12.26 cube output for
 `water_dimer.wfn`, fragments 1-3 / 4-6, on the identical grid
@@ -44,20 +53,21 @@ Quantitative check against Multiwfn 2026.12.26 cube output for
 
 | quantity | this plugin | Multiwfn |
 |---|---|---|
-| δg_inter integral | 0.071 | 0.081 |
-| δg_inter max | 0.0308 | 0.0349 |
-| δg_inter correlation | 0.995 | — |
-| δg_total integral | 1.440 | 1.720 |
+| δg_inter integral | 0.0809 | 0.0812 |
+| δg_inter max | 0.0345 | 0.0349 |
+| δg_inter correlation | 0.99991 | — |
+| δg_total integral | 1.718 | 1.720 |
+| δg_total correlation | 0.99999 | — |
 | sign(λ₂)ρ integral | -18.562879 | -18.562874 |
 
-δg is now quantitative: the δg_inter integral is about 12% below
-Multiwfn (δg_total about 16% below), with correlation 0.995. The
-remaining difference is attributable to the free-atom density shape
-(this plugin's computed spherically averaged RHF densities versus
-Multiwfn's own spherically averaged atomic densities); no parameters
-were fitted to Multiwfn output. (With the product-rule plus sign
-instead of the erratum minus sign, δg_inter integral/max/correlation
-were 0.184 / 0.0238 / 0.649 on the same grid.)
+With the free-atom densities computed following the published
+recipe, δg agrees with the Multiwfn binary output to about 0.3% in
+the δg_inter integral (relative RMS 0.018, correlation 0.99991);
+no parameters were fitted to Multiwfn output, which was used only
+as a validation reference. (Earlier spherically averaged RHF
+densities gave a δg_inter integral about 12% low, and the
+product-rule plus sign instead of the erratum minus sign gave
+0.184 / 0.0238 / 0.649 on the same grid.)
 
 Multiwfn and the IGMH method ask to be cited wherever they are used:
 
