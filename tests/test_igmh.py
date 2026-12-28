@@ -76,3 +76,227 @@ def test_settings_sanitize(tmp_path):
     p = tmp_path / "settings.json"
     settings.save_settings(clean, path=str(p))
     assert settings.load_settings(path=str(p)) == clean
+
+
+def test_settings_sanitize_nan_inf_and_inverted_ranges():
+    clean = settings.sanitize(
+        {
+            "scatter_dpi": float("nan"),
+            "isovalue": float("inf"),
+            "color_min": 0.05,
+            "color_max": 0.05,
+            "scatter_x_min": 0.02,
+            "scatter_x_max": -0.02,
+        }
+    )
+    assert clean["scatter_dpi"] == settings.DEFAULTS["scatter_dpi"]
+    assert clean["isovalue"] == settings.DEFAULTS["isovalue"]
+    assert clean["color_min"] == settings.DEFAULTS["color_min"]
+    assert clean["color_max"] == settings.DEFAULTS["color_max"]
+    assert clean["scatter_x_min"] == settings.DEFAULTS["scatter_x_min"]
+    assert clean["scatter_x_max"] == settings.DEFAULTS["scatter_x_max"]
+
+
+def test_hirshfeld_weights_at_nucleus_ghost_and_heavy_atoms():
+    wfn = load("water_dimer.wfn")
+    # At exact nuclear positions (r = 0): finite, sum to 1, grad_weights finite & sum to 0
+    w, gw = promolecular.hirshfeld_weights(wfn, wfn.coords)
+    assert np.all(np.isfinite(w))
+    assert np.all(np.isfinite(gw))
+    assert np.allclose(w.sum(axis=1), 1.0, atol=1e-12)
+    assert np.allclose(gw.sum(axis=1), 0.0, atol=1e-12)
+
+    # Ghost atom (Z = 0) gets zero weight; heavy atom (Z = 26 > 18) works and matches FD
+    class DummyWfn:
+        symbols = ("Bq", "Fe", "O")
+        charges = np.array([0.0, 26.0, 8.0])
+        coords = np.array([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [-1.5, 0.0, 0.0]])
+
+    pt = np.array([0.25, 0.4, -0.3])
+    w2, gw2 = promolecular.hirshfeld_weights(DummyWfn(), pt[None])
+    assert w2[0, 0] == 0.0
+    assert np.allclose(gw2[0, 0], 0.0)
+    assert w2.sum() == pytest.approx(1.0, abs=1e-12)
+    assert w2[0, 1] > 0.0 and w2[0, 2] > 0.0
+
+    h = 1e-6
+    for axis in range(3):
+        step = np.zeros(3)
+        step[axis] = h
+        wp, _ = promolecular.hirshfeld_weights(DummyWfn(), (pt + step)[None])
+        wm, _ = promolecular.hirshfeld_weights(DummyWfn(), (pt - step)[None])
+        fd = (wp[0] - wm[0]) / (2 * h)
+        assert gw2[0, :, axis] == pytest.approx(fd, abs=1e-7)
+
+
+def test_single_fragment_and_empty_isosurface():
+    pytest.importorskip("pyvista")
+    wfn = load("water_dimer.wfn")
+    single = [list(range(len(wfn.symbols)))]
+    grid = igmh.compute_grid(wfn, single, spacing=0.50, margin=1.0)
+    assert grid is not None
+    assert np.all(grid.dg_inter == 0.0)
+    assert np.all(grid.atom_dg_inter == 0.0)
+    assert np.all(grid.atom_dg_percent == 0.0)
+    assert np.allclose(grid.dg_intra, grid.dg_total)
+    assert igmh.isosurface_mesh(grid, "dg_inter", isovalue=0.005) is None
+
+
+def test_partial_fragment_coverage_dg_inter_matches_subset_definition():
+    wfn = load("water_dimer.wfn")
+    o_indices = [i for i, s in enumerate(wfn.symbols) if s == "O"]
+    h_indices = [i for i, s in enumerate(wfn.symbols) if s == "H"]
+    assert len(o_indices) == 2 and len(h_indices) == 4
+    fragments = [[o_indices[0]], [o_indices[1]]]
+
+    # Include a point near an H atom (strong spectator gradient) and a far point (rho <= _MIN_RHO)
+    pts = np.array(
+        [
+            0.5 * (wfn.coords[o_indices[0]] + wfn.coords[o_indices[1]]),
+            wfn.coords[h_indices[0]] + np.array([0.2, 0.0, 0.0]),
+            np.array([50.0, 50.0, 50.0]),
+        ]
+    )
+    _rho, dgi, _dgia, _dgt, _sl2, asum = igmh.evaluate_points(wfn, pts, fragments)
+
+    # Independently compute exact subset dg_inter = || |grad_F1| + |grad_F2| || - || grad_F1 + grad_F2 ||
+    rho_ref, grad_ref, _, _ = wfn.derivatives(pts)
+    w, gw = promolecular.hirshfeld_weights(wfn, pts)
+    grad_h = w[:, :, None] * grad_ref[:, None, :] + rho_ref[:, None, None] * gw
+    g1 = grad_h[:, o_indices[0], :]
+    g2 = grad_h[:, o_indices[1], :]
+    expected = np.maximum(
+        np.linalg.norm(np.abs(g1) + np.abs(g2), axis=1)
+        - np.linalg.norm(g1 + g2, axis=1),
+        0.0,
+    )
+    expected = np.where(rho_ref > igmh._MIN_RHO, expected, 0.0)
+    assert np.allclose(dgi, expected, atol=1e-12)
+    assert dgi[2] == 0.0
+    # Unassigned H atoms must have zero contribution; sum matches dgi.sum()
+    assert np.all(asum[h_indices] == 0.0)
+    assert asum.sum() == pytest.approx(dgi.sum(), rel=1e-12, abs=1e-15)
+
+
+def test_compute_grid_cancellation_and_grid_axes_validation():
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    assert (
+        igmh.compute_grid(wfn, groups, spacing=0.5, margin=1.0, cancelled=lambda: True)
+        is None
+    )
+
+    calls = [0]
+
+    def cancel_after_one():
+        calls[0] += 1
+        return calls[0] > 1
+
+    assert (
+        igmh.evaluate_points(
+            wfn, np.zeros((10, 3)), groups, chunk=2, cancelled=cancel_after_one
+        )
+        is None
+    )
+
+    with pytest.raises(ValueError):
+        igmh.grid_axes(wfn, spacing=0.0)
+    with pytest.raises(ValueError):
+        igmh.grid_axes(wfn, margin=-1.0)
+
+    class EmptyWfn:
+        coords = np.zeros((0, 3))
+
+    with pytest.raises(ValueError):
+        igmh.grid_axes(EmptyWfn())
+
+
+def test_disk_cache_roundtrip_and_invalidation(tmp_path):
+    wfn_path = os.path.join(FOLDER, "water_dimer.wfn")
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    grid = igmh.compute_grid(wfn, groups, spacing=0.50, margin=1.0)
+    assert grid is not None
+
+    cache_dir = str(tmp_path / "cache")
+    key = igmh.cache_key(wfn_path, groups, 0.50, 1.0)
+    assert igmh.load_cache(key, cache_dir=cache_dir) is None
+
+    saved = igmh.save_cache(grid, key, cache_dir=cache_dir)
+    assert saved is not None and os.path.isfile(saved)
+
+    loaded = igmh.load_cache(key, cache_dir=cache_dir)
+    assert loaded is not None
+    assert np.allclose(loaded.origin, grid.origin)
+    assert loaded.spacing == pytest.approx(grid.spacing)
+    assert loaded.fragments == grid.fragments
+    assert np.allclose(loaded.rho, grid.rho)
+    assert np.allclose(loaded.dg_inter, grid.dg_inter)
+    assert np.allclose(loaded.dg_intra, grid.dg_intra)
+    assert np.allclose(loaded.dg_total, grid.dg_total)
+    assert np.allclose(loaded.sign_lambda2_rho, grid.sign_lambda2_rho)
+    assert np.allclose(loaded.atom_dg_inter, grid.atom_dg_inter)
+
+    # Invalidation on spacing, margin, fragments, version, or file content change
+    assert igmh.cache_key(wfn_path, groups, 0.40, 1.0) != key
+    assert igmh.cache_key(wfn_path, groups, 0.50, 1.5) != key
+    assert igmh.cache_key(wfn_path, [[0, 1, 2, 3, 4, 5]], 0.50, 1.0) != key
+    assert igmh.cache_key(wfn_path, groups, 0.50, 1.0, version="9.9.9") != key
+    assert igmh.load_cache(key, cache_dir=cache_dir, version="9.9.9") is None
+
+    copy_wfn = tmp_path / "modified.wfn"
+    with open(wfn_path, "rb") as src:
+        copy_wfn.write_bytes(src.read() + b"\n")
+    assert igmh.cache_key(str(copy_wfn), groups, 0.50, 1.0) != key
+
+    # Corrupt cache file returns None cleanly
+    with open(saved, "wb") as handle:
+        handle.write(b"not a valid npz file")
+    assert igmh.load_cache(key, cache_dir=cache_dir) is None
+
+
+def test_write_cube_format(tmp_path):
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    grid = igmh.compute_grid(wfn, groups, spacing=0.60, margin=1.0)
+    assert grid is not None
+
+    for qty in ("dg_inter", "dg_intra", "dg_total", "sign_lambda2_rho"):
+        cube_path = tmp_path / f"{qty}.cube"
+        igmh.write_cube(str(cube_path), wfn, grid, quantity=qty)
+        lines = cube_path.read_text(encoding="utf-8").splitlines()
+        assert len(lines) > 6 + len(wfn.symbols)
+
+        header_atoms = lines[2].split()
+        assert int(header_atoms[0]) == len(wfn.symbols)
+        origin = [float(v) for v in header_atoms[1:4]]
+        assert origin == pytest.approx(grid.origin.tolist(), abs=1e-5)
+
+        nx, ny, nz = grid.shape
+        assert int(lines[3].split()[0]) == nx
+        assert float(lines[3].split()[1]) == pytest.approx(grid.spacing, abs=1e-5)
+        assert int(lines[4].split()[0]) == ny
+        assert float(lines[4].split()[2]) == pytest.approx(grid.spacing, abs=1e-5)
+        assert int(lines[5].split()[0]) == nz
+        assert float(lines[5].split()[3]) == pytest.approx(grid.spacing, abs=1e-5)
+
+        # Verify atom lines
+        for idx, atom_line in enumerate(lines[6 : 6 + len(wfn.symbols)]):
+            parts = atom_line.split()
+            assert int(parts[0]) == promolecular.atomic_number(
+                wfn.symbols[idx], wfn.charges[idx]
+            )
+            assert [float(v) for v in parts[2:5]] == pytest.approx(
+                wfn.coords[idx].tolist(), abs=1e-5
+            )
+
+        # Verify data lines: <= 6 values/line and exact values in (X, Y, Z) order
+        data_lines = lines[6 + len(wfn.symbols) :]
+        values = []
+        for dl in data_lines:
+            toks = dl.split()
+            assert 1 <= len(toks) <= 6
+            values.extend(float(t) for t in toks)
+        expected = igmh.field_array(grid, qty).ravel(order="C")
+        assert len(values) == len(expected)
+        assert np.allclose(values, expected, rtol=1e-4, atol=1e-8)

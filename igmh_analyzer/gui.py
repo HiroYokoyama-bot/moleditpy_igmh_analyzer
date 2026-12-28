@@ -34,6 +34,18 @@ from .wavefunction import BOHR_TO_ANGSTROM, WfnError, read_wfn
 
 _LOG = logging.getLogger(__name__)
 _OVERLAY = "igmh_surface"
+_SURFACE_KEYS = frozenset(
+    {
+        "quantity",
+        "show_surface",
+        "isovalue",
+        "color_min",
+        "color_max",
+        "colormap",
+        "opacity",
+        "smooth",
+    }
+)
 _HOST_MARKS = {
     "selection_highlight",
     "measurement_labels",
@@ -98,12 +110,13 @@ class _GridWorker(QThread):
     finished_grid = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, wfn, fragments, spacing, margin, parent=None):
+    def __init__(self, wfn, fragments, spacing, margin, cache_key=None, parent=None):
         super().__init__(parent)
         self.wfn = wfn
         self.fragments = fragments
         self.spacing = spacing
         self.margin = margin
+        self.cache_key = cache_key
 
     def run(self):
         try:
@@ -116,9 +129,12 @@ class _GridWorker(QThread):
                 cancelled=self.isInterruptionRequested,
             )
         except (RuntimeError, ValueError, OSError) as exc:
-            self.failed.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
             return
         if not self.isInterruptionRequested() and grid is not None:
+            if self.cache_key:
+                igmh.save_cache(grid, self.cache_key)
             self.finished_grid.emit(grid)
 
 
@@ -138,6 +154,7 @@ class IgmhDialog(QDialog):
         self.grid = None
         self._molecule = None
         self._molecule_actors = {}
+        self._overlay_actors = {_OVERLAY}
         self._tracked_host = False
         self._worker = None
         self._scatter = None
@@ -205,7 +222,7 @@ class IgmhDialog(QDialog):
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setAutoDefault(False)
         self.cancel_button.setEnabled(False)
-        self.cancel_button.clicked.connect(self._stop_worker)
+        self.cancel_button.clicked.connect(self._cancel_calculation)
         calc_row.addWidget(self.cancel_button)
         grid_form.addRow(calc_row)
         layout.addWidget(grid_box)
@@ -315,6 +332,11 @@ class IgmhDialog(QDialog):
         self.export_button.setEnabled(False)
         self.export_button.clicked.connect(self.export_table_csv)
         bottom.addWidget(self.export_button)
+        self.cube_button = QPushButton("Export Cube...")
+        self.cube_button.setAutoDefault(False)
+        self.cube_button.setEnabled(False)
+        self.cube_button.clicked.connect(self.export_cube)
+        bottom.addWidget(self.cube_button)
         bottom.addStretch(1)
         layout.addLayout(bottom)
 
@@ -326,6 +348,8 @@ class IgmhDialog(QDialog):
         cmin, cmax = self.cmin_spin.value(), self.cmax_spin.value()
         if cmin < cmax:
             self.change_settings({"color_min": cmin, "color_max": cmax})
+        else:
+            self.status.setText("Color range minimum must be less than maximum.")
 
     def _update_fragment_summary(self):
         if self.wfn is None:
@@ -349,8 +373,13 @@ class IgmhDialog(QDialog):
         self.settings = settings.sanitize({**self.settings, **patch})
         settings.save_settings(self.settings)
         if self.grid is not None:
-            self.draw()
-            if self._scatter is not None and self._scatter.isVisible():
+            if _SURFACE_KEYS.intersection(patch):
+                self.draw()
+            if (
+                self._scatter is not None
+                and self._scatter.isVisible()
+                and self.sender() is not self._scatter
+            ):
                 self._scatter.set_data(self.grid, self.settings, self.path)
 
     def choose_file(self):
@@ -404,6 +433,7 @@ class IgmhDialog(QDialog):
         self.auto_frag_button.setEnabled(True)
         self.scatter_button.setEnabled(False)
         self.export_button.setEnabled(False)
+        self.cube_button.setEnabled(False)
         self.file_label.setText(
             f"{os.path.basename(path)} ({len(wfn.symbols)} atoms, "
             f"{wfn.electrons:g} electrons)"
@@ -439,7 +469,7 @@ class IgmhDialog(QDialog):
         return {
             name: actor
             for name, actor in plotter.actors.items()
-            if name != _OVERLAY and name not in _HOST_MARKS
+            if name not in self._overlay_actors and name not in _HOST_MARKS
         }
 
     def note_molecule_actors(self):
@@ -472,11 +502,13 @@ class IgmhDialog(QDialog):
             self.close_scatter()
             self.wfn = None
             self.grid = None
+            self._molecule = None
             self.table.setRowCount(0)
             self.calc_button.setEnabled(False)
             self.auto_frag_button.setEnabled(False)
             self.scatter_button.setEnabled(False)
             self.export_button.setEnabled(False)
+            self.cube_button.setEnabled(False)
             self.timer.stop()
             self.status.setText("Another molecule is shown; IGMH results cleared.")
             return
@@ -502,6 +534,18 @@ class IgmhDialog(QDialog):
         )
         settings.save_settings(self.settings)
 
+        key = None
+        if self.path and os.path.isfile(self.path):
+            try:
+                key = igmh.cache_key(self.path, fragments, spacing, margin)
+            except OSError:
+                key = None
+        if key is not None:
+            cached = igmh.load_cache(key)
+            if cached is not None:
+                self._on_finished(cached, cached=True)
+                return
+
         self.open_button.setEnabled(False)
         self.calc_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
@@ -509,7 +553,9 @@ class IgmhDialog(QDialog):
         self.progress.setVisible(True)
         self.status.setText("Calculating IGMH grid...")
 
-        worker = _GridWorker(self.wfn, fragments, spacing, margin, self)
+        worker = _GridWorker(
+            self.wfn, fragments, spacing, margin, cache_key=key, parent=self
+        )
         worker.progressed.connect(self._on_progress)
         worker.finished_grid.connect(self._on_finished)
         worker.failed.connect(self._on_failed)
@@ -517,7 +563,14 @@ class IgmhDialog(QDialog):
         self._worker = worker
         worker.start()
 
+    def _cancel_calculation(self):
+        if self._worker is not None:
+            self._stop_worker()
+            self.status.setText("Calculation cancelled.")
+
     def _on_progress(self, text, frac):
+        if self.sender() is not None and self.sender() is not self._worker:
+            return
         self.status.setText(text)
         self.progress.setValue(round(100 * max(0.0, min(1.0, frac))))
 
@@ -541,14 +594,18 @@ class IgmhDialog(QDialog):
             for col, text in enumerate(vals):
                 self.table.setItem(i, col, QTableWidgetItem(text))
 
-    def _on_finished(self, grid):
+    def _on_finished(self, grid, cached=False):
+        if self.sender() is not None and self.sender() is not self._worker:
+            return
         self.grid = grid
         self._populate_table()
         self.scatter_button.setEnabled(True)
         self.export_button.setEnabled(True)
+        self.cube_button.setEnabled(True)
         nx, ny, nz = grid.shape
+        prefix = "Done (cached)" if cached else "Done"
         self.status.setText(
-            f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
+            f"{prefix}: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
             f"{len(grid.fragments)} fragment(s))."
         )
         self.draw()
@@ -557,11 +614,18 @@ class IgmhDialog(QDialog):
             self._scatter.set_data(self.grid, self.settings, self.path)
 
     def _on_failed(self, message):
+        if self.sender() is not None and self.sender() is not self._worker:
+            return
         self.status.setText(f"Calculation failed: {message}")
         QMessageBox.critical(self, "IGMH Analyzer", f"Calculation failed:\n{message}")
 
     def _on_worker_done(self):
+        worker = self._worker
+        if self.sender() is not None and self.sender() is not worker:
+            return
         self._worker = None
+        if worker is not None:
+            worker.deleteLater()
         self.progress.setVisible(False)
         self.open_button.setEnabled(True)
         self.calc_button.setEnabled(self.wfn is not None)
@@ -570,15 +634,27 @@ class IgmhDialog(QDialog):
     def _stop_worker(self):
         worker = self._worker
         if worker is not None:
+            self._worker = None
+            for sig in (
+                worker.progressed,
+                worker.finished_grid,
+                worker.failed,
+                worker.finished,
+            ):
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
             worker.requestInterruption()
             worker.wait(5000)
-            self._worker = None
+            worker.deleteLater()
             self.progress.setVisible(False)
             self.open_button.setEnabled(True)
             self.calc_button.setEnabled(self.wfn is not None)
             self.cancel_button.setEnabled(False)
 
     def clear_overlay(self):
+        self._overlay_actors = {_OVERLAY}
         plotter = self.context.plotter
         if plotter is not None:
             plotter.remove_actor(_OVERLAY, render=False)
@@ -589,6 +665,7 @@ class IgmhDialog(QDialog):
         if plotter is None:
             return
         plotter.remove_actor(_OVERLAY, render=False)
+        self._overlay_actors = {_OVERLAY}
         if self.grid is None or not self.settings["show_surface"]:
             plotter.render()
             return
@@ -599,6 +676,7 @@ class IgmhDialog(QDialog):
             smooth=self.settings["smooth"],
         )
         if mesh is not None:
+            before = set(plotter.actors)
             plotter.add_mesh(
                 mesh,
                 name=_OVERLAY,
@@ -610,6 +688,7 @@ class IgmhDialog(QDialog):
                 reset_camera=False,
                 render=False,
             )
+            self._overlay_actors = (set(plotter.actors) - before) | {_OVERLAY}
         plotter.render()
 
     def open_scatter(self):
@@ -625,6 +704,7 @@ class IgmhDialog(QDialog):
 
     def close_scatter(self):
         if self._scatter is not None:
+            self._scatter.grid = None
             self._scatter.close()
 
     def export_table_csv(self):
@@ -646,9 +726,35 @@ class IgmhDialog(QDialog):
                 writer = csv.writer(handle, lineterminator="\n")
                 writer.writerow(["Atom", "Fragment", "dg_inter", "Contribution_%"])
                 for r in range(self.table.rowCount()):
-                    writer.writerow([self.table.item(r, c).text() for c in range(4)])
+                    writer.writerow(
+                        [
+                            (item.text() if item is not None else "")
+                            for item in (self.table.item(r, c) for c in range(4))
+                        ]
+                    )
         except OSError as exc:
             QMessageBox.critical(self, "IGMH Analyzer", f"Could not export CSV:\n{exc}")
+
+    def export_cube(self):
+        if self.grid is None or self.wfn is None:
+            return
+        qty = self.settings["quantity"]
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Gaussian Cube File",
+            f"igmh_{qty}.cube",
+            "Gaussian Cube Files (*.cube *.cub);;All Files (*)",
+        )
+        if not path:
+            return
+        try:
+            igmh.write_cube(path, self.wfn, self.grid, qty)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(
+                self, "IGMH Analyzer", f"Could not export cube file:\n{exc}"
+            )
+            return
+        self.status.setText(f"Exported {qty} cube to {os.path.basename(path)}.")
 
     def state_for_project(self):
         if not self.path or not self.is_shown():
@@ -662,6 +768,7 @@ class IgmhDialog(QDialog):
                     "grid_spacing",
                     "grid_margin",
                     "quantity",
+                    "show_surface",
                     "isovalue",
                     "color_min",
                     "color_max",
@@ -676,16 +783,38 @@ class IgmhDialog(QDialog):
         self._stop_worker()
         if isinstance(options, dict):
             self.settings = settings.sanitize({**self.settings, **options})
-            self.spacing_spin.setValue(self.settings["grid_spacing"])
-            self.margin_spin.setValue(self.settings["grid_margin"])
-            self.iso_spin.setValue(self.settings["isovalue"])
-            self.cmin_spin.setValue(self.settings["color_min"])
-            self.cmax_spin.setValue(self.settings["color_max"])
-            self.opacity_spin.setValue(self.settings["opacity"])
-            self.smooth_check.setChecked(self.settings["smooth"])
-            self.qty_choice.setCurrentIndex(
-                max(0, self.qty_choice.findData(self.settings["quantity"]))
+            widgets = (
+                self.spacing_spin,
+                self.margin_spin,
+                self.iso_spin,
+                self.cmin_spin,
+                self.cmax_spin,
+                self.opacity_spin,
+                self.smooth_check,
+                self.show_check,
+                self.qty_choice,
+                self.cmap_choice,
             )
+            for widget in widgets:
+                widget.blockSignals(True)
+            try:
+                self.spacing_spin.setValue(self.settings["grid_spacing"])
+                self.margin_spin.setValue(self.settings["grid_margin"])
+                self.iso_spin.setValue(self.settings["isovalue"])
+                self.cmin_spin.setValue(self.settings["color_min"])
+                self.cmax_spin.setValue(self.settings["color_max"])
+                self.opacity_spin.setValue(self.settings["opacity"])
+                self.smooth_check.setChecked(self.settings["smooth"])
+                self.show_check.setChecked(self.settings["show_surface"])
+                self.qty_choice.setCurrentIndex(
+                    max(0, self.qty_choice.findData(self.settings["quantity"]))
+                )
+                self.cmap_choice.setCurrentIndex(
+                    max(0, self.cmap_choice.findData(self.settings["colormap"]))
+                )
+            finally:
+                for widget in widgets:
+                    widget.blockSignals(False)
         expected = self.context.current_molecule
         self.load_file(path, expected=expected, fragments_text=fragments)
 
