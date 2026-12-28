@@ -21,11 +21,36 @@ output of Multiwfn.
 
 The underlying electron density, gradient, and sign(λ₂)ρ evaluated from
 `water_dimer.wfn` (RHF/6-311++G(d,p)) match Multiwfn 3.8(dev), update of 8 December 2024,
-within 5 × 10⁻¹² a.u. No code of Multiwfn is included in or distributed with this plugin,
-and its author has not reviewed or endorsed it. Note that this plugin uses analytical
-exponential-sum free-atom radial densities (Contreras-García et al., *J. Chem. Theory Comput.*
-**7**, 625–632 (2011)) for Hirshfeld weights, whereas Multiwfn uses its own tabulated atomic
-radial densities.
+within 5 × 10⁻¹² a.u. No code, data table, or other material of Multiwfn is included in
+or distributed with this plugin, and its author has not reviewed or endorsed it.
+Multiwfn output was used only as a validation reference, never as a source of
+parameters.
+
+The δg definitions follow Lu & Chen (2022) scalar gradient-magnitude sums.
+Hirshfeld weights use spherically averaged free-atom densities for H–Kr fitted
+to restricted Hartree–Fock atomic densities computed for this plugin with
+PySCF (aug-cc-pVQZ for Z ≤ 18, def2-TZVPP for 19 ≤ Z ≤ 36; see
+`scripts/generate_free_atom_densities.py`), with a documented two-shell
+fallback for Z > 36.
+
+Quantitative check against Multiwfn 2026.12.26 cube output for
+`water_dimer.wfn`, fragments 1-3 / 4-6, on the identical grid
+(origin (-6,-3,-3) bohr, spacing 0.25 bohr, 49×25×25):
+
+| quantity | this plugin | Multiwfn |
+|---|---|---|
+| δg_inter integral | 0.184 | 0.081 |
+| δg_inter max | 0.0238 | 0.0349 |
+| δg_inter correlation | 0.649 | — |
+| δg_total integral | 2.551 | 1.720 |
+| sign(λ₂)ρ integral | -18.562879 | -18.562874 |
+
+Before this change (componentwise-absolute definition and the previous
+exponential free-atom table) δg_inter integral/max/correlation were
+0.166 / 0.0267 / 0.734 on the same grid. The remaining δg gap is
+unresolved: the density/Hessian side is exact, so it lies in the
+Hirshfeld-partition gradient construction or the free-atom reference,
+and δg magnitudes should be treated as qualitative for now.
 
 Multiwfn and the IGMH method ask to be cited wherever they are used:
 

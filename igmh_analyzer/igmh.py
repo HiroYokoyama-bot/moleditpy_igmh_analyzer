@@ -3,8 +3,23 @@
 No Qt here. Atomic units throughout; lengths become angstrom only when building
 a 3D mesh for the viewer.
 
+Definitions follow the original paper: with Hirshfeld atomic densities
+rho_i^H = w_i * rho and fragment densities rho_A = sum_{i in A} rho_i^H,
+
+    dg_total = sum_i |grad rho_i^H| - |grad rho|
+    dg_inter = sum_A |grad rho_A| - |grad rho|
+    dg_intra = dg_total - dg_inter
+
+(scalar gradient magnitudes).  When the fragments do not cover every
+atom, |grad rho| in dg_inter is replaced by |sum_A grad rho_A| so the
+subset quantity stays non-negative; the two coincide for full coverage,
+and dg_intra is then only a remainder (see evaluate_points).
+
 Reference:
-    T. Lu, Q. Chen, J. Comput. Chem. 43, 539-555 (2022).
+    T. Lu, Q. Chen, "Independent gradient model based on Hirshfeld
+    partition: A new method for visual study of interactions in
+    chemical systems", J. Comput. Chem. 43, 539-555 (2022).
+    doi:10.1002/jcc.26812
 """
 
 from __future__ import annotations
@@ -259,8 +274,9 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
         )  # (M, n_atoms, 3)
 
         grad_norm = np.linalg.norm(grad, axis=1)
-        g_igm_vec = np.abs(grad_h).sum(axis=1)  # (M, 3)
-        g_igm = np.linalg.norm(g_igm_vec, axis=1)
+        # Lu & Chen (2022): g_IGM is the scalar sum of atomic gradient
+        # magnitudes, not the norm of a componentwise-absolute sum.
+        g_igm = np.linalg.norm(grad_h, axis=2).sum(axis=1)
         dg_total = np.maximum(g_igm - grad_norm, 0.0)
 
         valid = rho > _MIN_RHO
@@ -268,8 +284,10 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
             frag_grads = np.stack(
                 [grad_h[:, grp, :].sum(axis=1) for grp in fragments], axis=1
             )  # (M, n_frag, 3)
-            g_inter_vec = np.abs(frag_grads).sum(axis=1)  # (M, 3)
-            g_inter = np.linalg.norm(g_inter_vec, axis=1)
+            g_inter = np.linalg.norm(frag_grads, axis=2).sum(axis=1)
+            # For full fragment coverage sum_A grad rho_A == grad rho, so
+            # this is dg_inter = sum_A |grad rho_A| - |grad rho| as in the
+            # paper; for partial coverage it keeps the subset form >= 0.
             frag_sum_norm = np.linalg.norm(frag_grads.sum(axis=1), axis=1)
             dg_inter = np.maximum(g_inter - frag_sum_norm, 0.0)
             dg_inter_valid = np.where(valid, dg_inter, 0.0)

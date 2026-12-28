@@ -163,14 +163,16 @@ def test_partial_fragment_coverage_dg_inter_matches_subset_definition():
     )
     _rho, dgi, _dgia, _dgt, _sl2, asum = igmh.evaluate_points(wfn, pts, fragments)
 
-    # Independently compute exact subset dg_inter = || |grad_F1| + |grad_F2| || - || grad_F1 + grad_F2 ||
+    # Independently compute the Lu & Chen subset form
+    # dg_inter = |grad_F1| + |grad_F2| - |grad_F1 + grad_F2| (scalar magnitudes)
     rho_ref, grad_ref, _, _ = wfn.derivatives(pts)
     w, gw = promolecular.hirshfeld_weights(wfn, pts)
     grad_h = w[:, :, None] * grad_ref[:, None, :] + rho_ref[:, None, None] * gw
     g1 = grad_h[:, o_indices[0], :]
     g2 = grad_h[:, o_indices[1], :]
     expected = np.maximum(
-        np.linalg.norm(np.abs(g1) + np.abs(g2), axis=1)
+        np.linalg.norm(g1, axis=1)
+        + np.linalg.norm(g2, axis=1)
         - np.linalg.norm(g1 + g2, axis=1),
         0.0,
     )
@@ -272,10 +274,33 @@ def test_write_cube_format(tmp_path):
 
 def test_free_atom_densities_integrate_to_z():
     for z in range(1, 55):
-        coeffs, zetas = promolecular._atom_params(z)
-        integral = 8.0 * np.pi * sum(c * zeta**3 for c, zeta in zip(coeffs, zetas))
-        assert integral == pytest.approx(z, rel=1e-12), z
-    assert promolecular._atom_params(0) == ((), ())
+        assert promolecular.free_atom_integral(z) == pytest.approx(z, rel=1e-9), z
+    assert promolecular._atom_params(0) == ()
+
+
+def test_dg_definitions_are_scalar_magnitude_sums():
+    # Lu & Chen (2022): dg_total = sum_i |grad rho_i^H| - |grad rho| and
+    # dg_inter = sum_A |grad rho_A| - |grad rho| for full coverage.
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    pts = np.array([[0.0, 0.0, 0.0], [0.5, 0.3, -0.2], [-2.0, 1.0, 0.5]])
+    _rho, dgi, dgia, dgt, _sl2, _asum = igmh.evaluate_points(wfn, pts, groups)
+    rho, grad, _hess, _ = wfn.derivatives(pts)
+    w, gw = promolecular.hirshfeld_weights(wfn, pts)
+    grad_h = w[:, :, None] * grad[:, None, :] + rho[:, None, None] * gw
+    grad_norm = np.linalg.norm(grad, axis=1)
+    expected_total = np.maximum(
+        np.linalg.norm(grad_h, axis=2).sum(axis=1) - grad_norm, 0.0
+    )
+    frag_grads = np.stack([grad_h[:, g, :].sum(axis=1) for g in groups], axis=1)
+    expected_inter = np.maximum(
+        np.linalg.norm(frag_grads, axis=2).sum(axis=1) - grad_norm, 0.0
+    )
+    assert dgt == pytest.approx(expected_total, rel=1e-12)
+    assert dgi == pytest.approx(expected_inter, rel=1e-12)
+    assert dgia == pytest.approx(
+        np.maximum(expected_total - expected_inter, 0.0), rel=1e-12
+    )
 
 
 def test_chunk_and_bool_index_validation():

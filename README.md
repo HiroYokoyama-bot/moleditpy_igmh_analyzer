@@ -30,14 +30,23 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 
 ## Notes
 
-- Hirshfeld weights use sum-of-exponentials free-atom densities whose shapes
-  follow Contreras-García et al. (2011) for H–Ar, renormalized so each
-  element integrates to exactly its electron count Z (the tabulated
-  coefficients alone integrate to roughly 1.0–5.6× Z, and the Z > 18
-  fallback to exactly Z; renormalizing removes that inconsistency).
-  Delta-g values therefore differ from versions before this change, and a
-  quantitative comparison of delta-g against Multiwfn is still pending —
-  it has not been verified.
+- δg definitions follow Lu & Chen (2022): δg_total = Σᵢ|∇ρᵢᴴ| − |∇ρ|,
+  δg_inter = Σ_A|∇ρ_A| − |∇ρ| (scalar gradient magnitudes), and
+  δg_intra = δg_total − δg_inter.
+- Hirshfeld weights use spherically averaged free-atom densities for
+  H–Kr fitted to restricted Hartree–Fock atomic densities computed for
+  this plugin with PySCF (aug-cc-pVQZ for Z ≤ 18, def2-TZVPP for
+  19 ≤ Z ≤ 36), each integrating to exactly Z electrons; see
+  `scripts/generate_free_atom_densities.py` for provenance and basis-set
+  references. No third-party density table is reproduced. For Z > 36 a
+  documented two-shell Slater-type fallback is used, so weights there
+  are less quantitative.
+- Validation against Multiwfn 2026.12.26 output for the water dimer
+  test fixture (same grid, fragments 1-3 / 4-6): sign(λ₂)ρ agrees
+  exactly (correlation 1.000000), but δg_inter does not yet agree
+  quantitatively (integrated 0.184 vs 0.081, max 0.0238 vs 0.0349,
+  correlation 0.649). Treat δg magnitudes as qualitative until this
+  gap is resolved; see tests/README.md.
 - Atomic δg_inter contributions use this plugin's allocation rule (fragment
   share of fragment-gradient magnitude, then |∇ρ_i^H| share within the
   fragment), not the atom-pair indices of Lu & Chen; they sum to the
@@ -50,7 +59,15 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 
 ## Reference
 
-- T. Lu, Q. Chen, *J. Comput. Chem.* **43**, 539–555 (2022).
+- T. Lu, Q. Chen, "Independent gradient model based on Hirshfeld
+  partition: A new method for visual study of interactions in chemical
+  systems", *J. Comput. Chem.* **43**, 539–555 (2022).
+  [doi:10.1002/jcc.26812](https://doi.org/10.1002/jcc.26812)
+- Free-atom densities: computed with PySCF (Sun et al.,
+  *J. Chem. Phys.* **153**, 024109 (2020), Apache-2.0); basis sets
+  aug-cc-pVQZ (Dunning 1989; Woon & Dunning 1993) and def2-TZVPP
+  (Weigend & Ahlrichs, *Phys. Chem. Chem. Phys.* **7**, 3297–3305
+  (2005)). See `scripts/generate_free_atom_densities.py`.
 
 ## License
 
