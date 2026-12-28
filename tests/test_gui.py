@@ -321,3 +321,51 @@ def test_gui_recalculation_and_exports(context, qapp, tmp_path, monkeypatch):
     window._scatter.save_image()
     assert crit.call_count == 1
     window.close()
+
+
+def test_mid_calculation_change_discards_result(context, qapp):
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+
+    window.start_calculation()
+    assert window._worker is not None
+    # Inputs are locked while the worker runs
+    assert not window.frag_edit.isEnabled()
+    assert not window.auto_frag_button.isEnabled()
+    assert not window.spacing_spin.isEnabled()
+    assert not window.margin_spin.isEnabled()
+    # A programmatic change mid-calculation must not let the
+    # old-settings grid be installed as current
+    window.spacing_spin.setValue(0.40)
+    assert window._worker.wait(30000)
+    qapp.processEvents()
+    assert window.grid is None
+    assert window.table.rowCount() == 0
+    assert not window.cube_button.isEnabled()
+    assert not window.export_button.isEnabled()
+    assert "recalculate" in window.status.text()
+    # Inputs are usable again afterwards
+    assert window.frag_edit.isEnabled()
+    assert window.spacing_spin.isEnabled()
+    assert window.margin_spin.isEnabled()
+
+    # Spacing and margin changes invalidate a finished grid
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert window.grid is not None
+    window.margin_spin.setValue(1.5)
+    assert window.grid is None
+    assert not window.cube_button.isEnabled()
+
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert window.grid is not None
+    window.spacing_spin.setValue(0.50)
+    assert window.grid is None
+    assert not window.export_button.isEnabled()
+    window.close()

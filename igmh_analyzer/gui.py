@@ -548,6 +548,10 @@ class IgmhDialog(QDialog):
 
         self.open_button.setEnabled(False)
         self.calc_button.setEnabled(False)
+        self.frag_edit.setEnabled(False)
+        self.auto_frag_button.setEnabled(False)
+        self.spacing_spin.setEnabled(False)
+        self.margin_spin.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress.setValue(0)
         self.progress.setVisible(True)
@@ -594,8 +598,37 @@ class IgmhDialog(QDialog):
             for col, text in enumerate(vals):
                 self.table.setItem(i, col, QTableWidgetItem(text))
 
+    def _settings_match_worker(self):
+        worker = self._worker
+        if worker is None or self.wfn is None:
+            return False
+        if self.spacing_spin.value() != worker.spacing:
+            return False
+        if self.margin_spin.value() != worker.margin:
+            return False
+        try:
+            fragments = igmh.parse_fragments(
+                self.frag_edit.text(), len(self.wfn.symbols)
+            )
+        except ValueError:
+            return False
+        return fragments == [list(g) for g in worker.fragments]
+
     def _on_finished(self, grid):
         if self.sender() is not None and self.sender() is not self._worker:
+            return
+        if not self._settings_match_worker():
+            self.grid = None
+            self.table.setRowCount(0)
+            self.scatter_button.setEnabled(False)
+            self.export_button.setEnabled(False)
+            self.cube_button.setEnabled(False)
+            self.close_scatter()
+            self.clear_overlay()
+            self.status.setText(
+                "Fragments or grid settings changed during calculation; "
+                "recalculate."
+            )
             return
         self.grid = grid
         self._populate_table()
@@ -628,6 +661,10 @@ class IgmhDialog(QDialog):
         self.progress.setVisible(False)
         self.open_button.setEnabled(True)
         self.calc_button.setEnabled(self.wfn is not None)
+        self.frag_edit.setEnabled(True)
+        self.auto_frag_button.setEnabled(self.wfn is not None)
+        self.spacing_spin.setEnabled(True)
+        self.margin_spin.setEnabled(True)
         self.cancel_button.setEnabled(False)
 
     def _stop_worker(self):
@@ -650,6 +687,10 @@ class IgmhDialog(QDialog):
             self.progress.setVisible(False)
             self.open_button.setEnabled(True)
             self.calc_button.setEnabled(self.wfn is not None)
+            self.frag_edit.setEnabled(True)
+            self.auto_frag_button.setEnabled(self.wfn is not None)
+            self.spacing_spin.setEnabled(True)
+            self.margin_spin.setEnabled(True)
             self.cancel_button.setEnabled(False)
 
     def clear_overlay(self):
