@@ -1,9 +1,19 @@
 """Free-atom spherically averaged atomic densities for Hirshfeld partitioning.
 
-Uses standard piecewise/sum-of-exponentials free-atom radial densities
-rho_Z(r) = sum_k c_k * exp(-r / zeta_k) (atomic units) from Contreras-Garcia
-et al., J. Chem. Theory Comput. 7, 625-632 (2011) for H-Ar, with a smooth
-two-shell Slater-type fallback for heavier elements (Z > 18).
+Uses sum-of-exponentials free-atom radial densities
+rho_Z(r) = sum_k c_k * exp(-r / zeta_k) (atomic units) with the shapes
+(decay lengths and relative coefficients) of Contreras-Garcia et al.,
+J. Chem. Theory Comput. 7, 625-632 (2011) for H-Ar, and a smooth two-shell
+Slater-type fallback for heavier elements (Z > 18).
+
+The tabulated coefficients as published integrate to between about 1.0x
+and 5.6x the electron count Z (they are a low-density shape fit, not a
+normalized free-atom density), while the Z > 18 fallback integrates to
+exactly Z.  Using both as-is would distort Hirshfeld weights between
+elements, so every element's coefficients are renormalized here to
+integrate to exactly Z, preserving the radial shape.  This changes
+delta-g values relative to earlier versions; a quantitative comparison
+of delta-g against Multiwfn is still pending (not verified).
 """
 
 from __future__ import annotations
@@ -44,9 +54,16 @@ def atomic_number(symbol, charge=0.0):
     return max(0, round(float(charge)))
 
 
+def _integral(coeffs, zetas):
+    """Electron count of sum_k c_k exp(-r/zeta_k): 8*pi*sum(c_k*zeta_k**3)."""
+    return float(8.0 * np.pi * sum(c * zeta**3 for c, zeta in zip(coeffs, zetas)))
+
+
 def _atom_params(z):
     if z in _FREE_ATOM_EXPONENTIALS:
-        return _FREE_ATOM_EXPONENTIALS[z]
+        coeffs, zetas = _FREE_ATOM_EXPONENTIALS[z]
+        scale = z / _integral(coeffs, zetas)
+        return (tuple(c * scale for c in coeffs), zetas)
     if z <= 0:
         return ((), ())
     # Smooth two-shell fallback for Z > 18 (core + valence exponential decay)

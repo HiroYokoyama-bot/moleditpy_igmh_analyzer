@@ -28,6 +28,26 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 3. Click **Open WFN/WFX File...** — fragments are auto-detected from covalent connectivity (e.g. `1-3; 4-6`) and can be edited freely.
 4. Click **Calculate IGMH Grid**, then switch between δg_inter, δg_intra, and δg_total, adjust isovalue/colors/opacity interactively, or open **2D Scatter Plot...**.
 
+## Notes
+
+- Hirshfeld weights use sum-of-exponentials free-atom densities whose shapes
+  follow Contreras-García et al. (2011) for H–Ar, renormalized so each
+  element integrates to exactly its electron count Z (the tabulated
+  coefficients alone integrate to roughly 1.0–5.6× Z, and the Z > 18
+  fallback to exactly Z; renormalizing removes that inconsistency).
+  Delta-g values therefore differ from versions before this change, and a
+  quantitative comparison of delta-g against Multiwfn is still pending —
+  it has not been verified.
+- Atomic δg_inter contributions use this plugin's allocation rule (fragment
+  share of fragment-gradient magnitude, then |∇ρ_i^H| share within the
+  fragment), not the atom-pair indices of Lu & Chen; they sum to the
+  integrated δg_inter.
+- Atoms left out of every fragment contribute nothing, and with such partial
+  coverage δg_intra is only the remainder max(δg_total − δg_inter, 0), not a
+  within-fragment δg. A single fragment gives δg_inter = 0 by definition.
+- For ECP wavefunctions without core density, a warning is shown and δg /
+  sign(λ₂)ρ use the valence density only.
+
 ## Reference
 
 - T. Lu, Q. Chen, *J. Comput. Chem.* **43**, 539–555 (2022).

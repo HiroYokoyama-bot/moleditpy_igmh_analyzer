@@ -369,3 +369,51 @@ def test_mid_calculation_change_discards_result(context, qapp):
     assert window.grid is None
     assert not window.export_button.isEnabled()
     window.close()
+
+
+def test_restore_failure_clears_stale_grid(context, qapp, monkeypatch):
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert window.grid is not None and window.cube_button.isEnabled()
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", MagicMock())
+    window.restore(
+        os.path.join(FOLDER, "does_not_exist.wfn"),
+        fragments="1-3; 4-6",
+        options={"grid_spacing": 0.20, "grid_margin": 3.0},
+    )
+    assert window.spacing_spin.value() == pytest.approx(0.20)
+    assert window.grid is None
+    assert window.table.rowCount() == 0
+    assert not window.cube_button.isEnabled()
+    assert not window.export_button.isEnabled()
+    window.close()
+
+
+def test_partial_fragment_note_and_worker_memory_error(context, qapp, monkeypatch):
+    from igmh_analyzer import gui as gui_mod
+
+    context.menus["Extensions/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    o_indices = [i + 1 for i, s in enumerate(window.wfn.symbols) if s == "O"]
+    window.frag_edit.setText(f"{o_indices[0]}; {o_indices[1]}")
+    assert "in no fragment" in window.frag_summary.text()
+    assert "remainder" in window.frag_summary.text()
+
+    def boom(*_args, **_kwargs):
+        raise MemoryError("simulated")
+
+    monkeypatch.setattr(gui_mod.igmh, "compute_grid", boom)
+    messages = []
+    worker = gui_mod._GridWorker(window.wfn, [[0], [1]], 0.5, 1.0)
+    worker.failed.connect(messages.append)
+    worker.run()
+    assert messages and "Out of memory" in messages[0]
+    window.close()

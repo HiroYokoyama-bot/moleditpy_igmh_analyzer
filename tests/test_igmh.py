@@ -268,3 +268,46 @@ def test_write_cube_format(tmp_path):
         expected = igmh.field_array(grid, qty).ravel(order="C")
         assert len(values) == len(expected)
         assert np.allclose(values, expected, rtol=1e-4, atol=1e-8)
+
+
+def test_free_atom_densities_integrate_to_z():
+    for z in range(1, 55):
+        coeffs, zetas = promolecular._atom_params(z)
+        integral = 8.0 * np.pi * sum(c * zeta**3 for c, zeta in zip(coeffs, zetas))
+        assert integral == pytest.approx(z, rel=1e-12), z
+    assert promolecular._atom_params(0) == ((), ())
+
+
+def test_chunk_and_bool_index_validation():
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    for bad_chunk in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="Chunk"):
+            igmh.evaluate_points(wfn, np.zeros((1, 3)), groups, chunk=bad_chunk)
+    with pytest.raises(ValueError, match="outside"):
+        igmh.evaluate_points(wfn, np.zeros((1, 3)), [[True], [1]])
+
+
+def test_grid_point_cap_and_wavefunction_validation():
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    with pytest.raises(ValueError, match="limit"):
+        igmh.compute_grid(wfn, groups, spacing=0.05, margin=10.0)
+    # 20M points x 5 float64 arrays = 800 MB retained
+    assert igmh.MAX_GRID_POINTS * 5 * 8 <= 800_000_000
+
+    assert igmh.validate_wavefunction(wfn) is wfn
+    orig = wfn.exponents.copy()
+    try:
+        wfn.exponents[0] = -1.0
+        with pytest.raises(Exception, match="exponent"):
+            igmh.validate_wavefunction(wfn)
+        wfn.exponents[:] = orig
+        wfn.core_exponents = np.array([-1.0])
+        wfn.core_coefficients = np.array([1.0])
+        with pytest.raises(Exception, match="core-density exponent"):
+            igmh.validate_wavefunction(wfn)
+    finally:
+        wfn.exponents[:] = orig
+        wfn.core_exponents = np.zeros(0)
+        wfn.core_coefficients = np.zeros(0)

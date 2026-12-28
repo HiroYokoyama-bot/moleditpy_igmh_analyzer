@@ -17,9 +17,42 @@ import numpy as np
 
 from . import PLUGIN_VERSION
 from .promolecular import atomic_number, hirshfeld_weights
-from .wavefunction import BOHR_TO_ANGSTROM
+from .wavefunction import BOHR_TO_ANGSTROM, WfnError
 
 _MIN_RHO = 1e-12
+#: Upper bound on grid points. The grid retains five float64 arrays
+#: (rho, dg_inter, dg_intra, dg_total, sign_lambda2_rho) = 40 bytes/point,
+#: so 20M points retain ~800 MB; slab buffers and isosurface/PyVista
+#: copies add transient memory on top.  This still prevents the multi-GB
+#: allocation an unchecked fine grid would request (water dimer at the
+#: GUI extremes spacing=0.05/margin=10 is ~110M points, ~4.4 GB retained).
+MAX_GRID_POINTS = 20_000_000
+
+
+def validate_wavefunction(wfn):
+    """Reject unphysical values in a loaded wavefunction.
+
+    Kept outside the canonical wavefunction.py, which is shared verbatim
+    across plugins; call right after loading.
+    """
+    for name, values in (
+        ("coordinates", wfn.coords),
+        ("charges", wfn.charges),
+        ("exponents", wfn.exponents),
+        ("coefficients", wfn.coefficients),
+        ("occupations", wfn.occupations),
+        ("core exponents", wfn.core_exponents),
+        ("core coefficients", wfn.core_coefficients),
+    ):
+        if not np.isfinite(values).all():
+            raise WfnError(f"The {name} of the file are not finite numbers.")
+    if (wfn.exponents <= 0).any():
+        raise WfnError("The file has a Gaussian exponent that is not positive.")
+    if (wfn.occupations < 0).any():
+        raise WfnError("The file has a negative orbital occupation.")
+    if (wfn.core_exponents <= 0).any():
+        raise WfnError("The file has a core-density exponent that is not positive.")
+    return wfn
 _CHUNK = 2048
 _THREADS = min(4, max(1, os.cpu_count() or 1))
 #: Approximate covalent radii in bohr for automatic fragment splitting.
@@ -182,15 +215,24 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     *fragments* is a list of lists of 0-based atom indices.
     atom_inter_sum has shape (n_atoms,) and sums each atom's contribution to
     dg_inter over *points* (multiply by dV to get the integrated atomic contribution).
+    The atomic split is this plugin's own allocation rule, not the
+    atom-pair indices of Lu & Chen: each fragment is weighted by its share
+    of the fragment-gradient magnitude, and within a fragment atoms are
+    weighted by |grad_h_i| share, so contributions sum to the integrated
+    dg_inter.  Atoms in no fragment contribute zero, and with partial
+    fragment coverage dg_intra = max(dg_total - dg_inter, 0) is only a
+    remainder, not a within-fragment delta-g.
     Returns None if *cancelled* returns True during evaluation.
     """
+    if isinstance(chunk, bool) or not isinstance(chunk, (int, np.integer)) or chunk <= 0:
+        raise ValueError("Chunk size must be a positive integer.")
     pts = np.asarray(points, dtype=float).reshape(-1, 3)
     n = len(pts)
     n_atoms = len(wfn.symbols)
     seen = set()
     for group in fragments:
         for idx in group:
-            if not isinstance(idx, (int, np.integer)) or not 0 <= idx < n_atoms:
+            if isinstance(idx, bool) or not isinstance(idx, (int, np.integer)) or not 0 <= idx < n_atoms:
                 raise ValueError(
                     f"Fragment atom index {idx!r} is outside 0..{n_atoms - 1}."
                 )
@@ -285,8 +327,14 @@ def compute_grid(
     wfn, fragments, spacing=0.20, margin=3.0, progress=None, cancelled=None
 ):
     """Evaluate IGMH fields on a regular 3D Cartesian grid covering *wfn*."""
+    validate_wavefunction(wfn)
     xs, ys, zs = grid_axes(wfn, spacing=spacing, margin=margin)
     nx, ny, nz = len(xs), len(ys), len(zs)
+    if nx * ny * nz > MAX_GRID_POINTS:
+        raise ValueError(
+            f"Grid would hold {nx * ny * nz:,} points; increase the spacing "
+            f"or reduce the margin (limit {MAX_GRID_POINTS:,})."
+        )
     yy, zz = np.meshgrid(ys, zs, indexing="ij")
     yz = np.column_stack([yy.ravel(), zz.ravel()])
     plane_n = len(yz)
