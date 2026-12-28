@@ -9,6 +9,10 @@ color-mapped 3D isosurfaces colored by $\mathrm{sign}(\lambda_2)\rho$, plots int
 2D $\delta g$ vs. $\mathrm{sign}(\lambda_2)\rho$ scatter diagrams, and reports atomic
 $\delta g^{\mathrm{inter}}$ contributions.
 
+![IGMH 3D isosurface of the water dimer](https://raw.githubusercontent.com/HiroYokoyama/moleditpy_igmh_analyzer/main/img/igmh_3d.png)
+
+![IGMH 2D scatter plot of the water dimer](https://raw.githubusercontent.com/HiroYokoyama/moleditpy_igmh_analyzer/main/img/igmh_scatter.png)
+
 ## Usage
 
 1. Generate a `.wfn` or `.wfx` file (e.g. `orca_2aim name` for ORCA, `Output=WFN`/`Output=WFX` for Gaussian).
