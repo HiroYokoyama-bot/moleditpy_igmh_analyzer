@@ -110,13 +110,12 @@ class _GridWorker(QThread):
     finished_grid = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, wfn, fragments, spacing, margin, cache_key=None, parent=None):
+    def __init__(self, wfn, fragments, spacing, margin, parent=None):
         super().__init__(parent)
         self.wfn = wfn
         self.fragments = fragments
         self.spacing = spacing
         self.margin = margin
-        self.cache_key = cache_key
 
     def run(self):
         try:
@@ -133,8 +132,6 @@ class _GridWorker(QThread):
                 self.failed.emit(str(exc))
             return
         if not self.isInterruptionRequested() and grid is not None:
-            if self.cache_key:
-                igmh.save_cache(grid, self.cache_key)
             self.finished_grid.emit(grid)
 
 
@@ -185,6 +182,7 @@ class IgmhDialog(QDialog):
         self.frag_edit = QLineEdit()
         self.frag_edit.setPlaceholderText("e.g. 1-3; 4-6")
         self.frag_edit.textChanged.connect(self._update_fragment_summary)
+        self.frag_edit.textChanged.connect(self._invalidate_results)
         frag_row.addWidget(self.frag_edit, 1)
         self.auto_frag_button = QPushButton("Auto-detect")
         self.auto_frag_button.setAutoDefault(False)
@@ -204,6 +202,7 @@ class IgmhDialog(QDialog):
         self.spacing_spin.setDecimals(2)
         self.spacing_spin.setSingleStep(0.02)
         self.spacing_spin.setValue(self.settings["grid_spacing"])
+        self.spacing_spin.valueChanged.connect(self._invalidate_results)
         grid_form.addRow("Spacing (bohr):", self.spacing_spin)
 
         self.margin_spin = QDoubleSpinBox()
@@ -211,6 +210,7 @@ class IgmhDialog(QDialog):
         self.margin_spin.setDecimals(1)
         self.margin_spin.setSingleStep(0.5)
         self.margin_spin.setValue(self.settings["grid_margin"])
+        self.margin_spin.valueChanged.connect(self._invalidate_results)
         grid_form.addRow("Margin (bohr):", self.margin_spin)
 
         calc_row = QHBoxLayout()
@@ -343,6 +343,18 @@ class IgmhDialog(QDialog):
         self.status = QLabel("Open a .wfn or .wfx file to start.")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+
+    def _invalidate_results(self, *_args):
+        if self.grid is None:
+            return
+        self.grid = None
+        self.table.setRowCount(0)
+        self.scatter_button.setEnabled(False)
+        self.export_button.setEnabled(False)
+        self.cube_button.setEnabled(False)
+        self.close_scatter()
+        self.clear_overlay()
+        self.status.setText("Fragments or grid settings changed; recalculate.")
 
     def _on_color_range(self):
         cmin, cmax = self.cmin_spin.value(), self.cmax_spin.value()
@@ -534,18 +546,6 @@ class IgmhDialog(QDialog):
         )
         settings.save_settings(self.settings)
 
-        key = None
-        if self.path and os.path.isfile(self.path):
-            try:
-                key = igmh.cache_key(self.path, fragments, spacing, margin)
-            except OSError:
-                key = None
-        if key is not None:
-            cached = igmh.load_cache(key)
-            if cached is not None:
-                self._on_finished(cached, cached=True)
-                return
-
         self.open_button.setEnabled(False)
         self.calc_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
@@ -554,7 +554,7 @@ class IgmhDialog(QDialog):
         self.status.setText("Calculating IGMH grid...")
 
         worker = _GridWorker(
-            self.wfn, fragments, spacing, margin, cache_key=key, parent=self
+            self.wfn, fragments, spacing, margin, parent=self
         )
         worker.progressed.connect(self._on_progress)
         worker.finished_grid.connect(self._on_finished)
@@ -594,7 +594,7 @@ class IgmhDialog(QDialog):
             for col, text in enumerate(vals):
                 self.table.setItem(i, col, QTableWidgetItem(text))
 
-    def _on_finished(self, grid, cached=False):
+    def _on_finished(self, grid):
         if self.sender() is not None and self.sender() is not self._worker:
             return
         self.grid = grid
@@ -603,9 +603,8 @@ class IgmhDialog(QDialog):
         self.export_button.setEnabled(True)
         self.cube_button.setEnabled(True)
         nx, ny, nz = grid.shape
-        prefix = "Done (cached)" if cached else "Done"
         self.status.setText(
-            f"{prefix}: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
+            f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
             f"{len(grid.fragments)} fragment(s))."
         )
         self.draw()
@@ -646,7 +645,7 @@ class IgmhDialog(QDialog):
                 except (RuntimeError, TypeError):
                     pass
             worker.requestInterruption()
-            worker.wait(5000)
+            worker.wait()
             worker.deleteLater()
             self.progress.setVisible(False)
             self.open_button.setEnabled(True)

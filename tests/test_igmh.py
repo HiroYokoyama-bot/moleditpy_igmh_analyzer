@@ -45,6 +45,10 @@ def test_auto_fragments_and_parser():
         igmh.parse_fragments("1-3; 3-6", 6)  # overlapping atom 3
     with pytest.raises(ValueError):
         igmh.parse_fragments("1-7", 6)  # out of range
+    with pytest.raises(ValueError, match="Invalid atom"):
+        igmh.parse_fragments("a; 4-6", 6)
+    with pytest.raises(ValueError, match="Invalid atom"):
+        igmh.parse_fragments("1-x; 4-6", 6)
 
 
 def test_water_dimer_igmh_grid_and_isosurface():
@@ -203,56 +207,20 @@ def test_compute_grid_cancellation_and_grid_axes_validation():
         igmh.grid_axes(wfn, spacing=0.0)
     with pytest.raises(ValueError):
         igmh.grid_axes(wfn, margin=-1.0)
+    with pytest.raises(ValueError):
+        igmh.grid_axes(wfn, spacing=float("nan"))
+    with pytest.raises(ValueError):
+        igmh.grid_axes(wfn, margin=float("inf"))
+    with pytest.raises(ValueError, match="more than one fragment"):
+        igmh.evaluate_points(wfn, np.zeros((1, 3)), [[0, 1], [1, 2]])
+    with pytest.raises(ValueError, match="outside"):
+        igmh.evaluate_points(wfn, np.zeros((1, 3)), [[0], [99]])
 
     class EmptyWfn:
         coords = np.zeros((0, 3))
 
     with pytest.raises(ValueError):
         igmh.grid_axes(EmptyWfn())
-
-
-def test_disk_cache_roundtrip_and_invalidation(tmp_path):
-    wfn_path = os.path.join(FOLDER, "water_dimer.wfn")
-    wfn = load("water_dimer.wfn")
-    groups = igmh.auto_fragments(wfn)
-    grid = igmh.compute_grid(wfn, groups, spacing=0.50, margin=1.0)
-    assert grid is not None
-
-    cache_dir = str(tmp_path / "cache")
-    key = igmh.cache_key(wfn_path, groups, 0.50, 1.0)
-    assert igmh.load_cache(key, cache_dir=cache_dir) is None
-
-    saved = igmh.save_cache(grid, key, cache_dir=cache_dir)
-    assert saved is not None and os.path.isfile(saved)
-
-    loaded = igmh.load_cache(key, cache_dir=cache_dir)
-    assert loaded is not None
-    assert np.allclose(loaded.origin, grid.origin)
-    assert loaded.spacing == pytest.approx(grid.spacing)
-    assert loaded.fragments == grid.fragments
-    assert np.allclose(loaded.rho, grid.rho)
-    assert np.allclose(loaded.dg_inter, grid.dg_inter)
-    assert np.allclose(loaded.dg_intra, grid.dg_intra)
-    assert np.allclose(loaded.dg_total, grid.dg_total)
-    assert np.allclose(loaded.sign_lambda2_rho, grid.sign_lambda2_rho)
-    assert np.allclose(loaded.atom_dg_inter, grid.atom_dg_inter)
-
-    # Invalidation on spacing, margin, fragments, version, or file content change
-    assert igmh.cache_key(wfn_path, groups, 0.40, 1.0) != key
-    assert igmh.cache_key(wfn_path, groups, 0.50, 1.5) != key
-    assert igmh.cache_key(wfn_path, [[0, 1, 2, 3, 4, 5]], 0.50, 1.0) != key
-    assert igmh.cache_key(wfn_path, groups, 0.50, 1.0, version="9.9.9") != key
-    assert igmh.load_cache(key, cache_dir=cache_dir, version="9.9.9") is None
-
-    copy_wfn = tmp_path / "modified.wfn"
-    with open(wfn_path, "rb") as src:
-        copy_wfn.write_bytes(src.read() + b"\n")
-    assert igmh.cache_key(str(copy_wfn), groups, 0.50, 1.0) != key
-
-    # Corrupt cache file returns None cleanly
-    with open(saved, "wb") as handle:
-        handle.write(b"not a valid npz file")
-    assert igmh.load_cache(key, cache_dir=cache_dir) is None
 
 
 def test_write_cube_format(tmp_path):

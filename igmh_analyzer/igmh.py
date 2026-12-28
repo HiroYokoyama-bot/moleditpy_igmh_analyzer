@@ -9,9 +9,6 @@ Reference:
 
 from __future__ import annotations
 
-import hashlib
-import json
-import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -22,14 +19,9 @@ from . import PLUGIN_VERSION
 from .promolecular import atomic_number, hirshfeld_weights
 from .wavefunction import BOHR_TO_ANGSTROM
 
-_LOG = logging.getLogger(__name__)
 _MIN_RHO = 1e-12
 _CHUNK = 2048
 _THREADS = min(4, max(1, os.cpu_count() or 1))
-CACHE_DIR = os.path.join(
-    os.path.expanduser("~"), ".moleditpy", "igmh_analyzer", "cache"
-)
-
 #: Approximate covalent radii in bohr for automatic fragment splitting.
 _COVALENT_BOHR = {
     1: 0.60,
@@ -155,12 +147,18 @@ def parse_fragments(text, n_atoms):
                 pieces = tok.split("-")
                 if len(pieces) != 2:
                     raise ValueError(f"Invalid atom range '{tok}'.")
-                a, b = int(pieces[0]), int(pieces[1])
+                try:
+                    a, b = int(pieces[0]), int(pieces[1])
+                except ValueError:
+                    raise ValueError(f"Invalid atom range '{tok}'.") from None
                 if a < 1 or b < a or b > n_atoms:
                     raise ValueError(f"Atom range '{tok}' is outside 1..{n_atoms}.")
                 indices = list(range(a - 1, b))
             else:
-                a = int(tok)
+                try:
+                    a = int(tok)
+                except ValueError:
+                    raise ValueError(f"Invalid atom index '{tok}'.") from None
                 if a < 1 or a > n_atoms:
                     raise ValueError(f"Atom index {a} is outside 1..{n_atoms}.")
                 indices = [a - 1]
@@ -189,6 +187,16 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     pts = np.asarray(points, dtype=float).reshape(-1, 3)
     n = len(pts)
     n_atoms = len(wfn.symbols)
+    seen = set()
+    for group in fragments:
+        for idx in group:
+            if not isinstance(idx, (int, np.integer)) or not 0 <= idx < n_atoms:
+                raise ValueError(
+                    f"Fragment atom index {idx!r} is outside 0..{n_atoms - 1}."
+                )
+            if idx in seen:
+                raise ValueError(f"Atom {idx + 1} appears in more than one fragment.")
+            seen.add(idx)
     rho_out = np.empty(n, dtype=float)
     dgi_out = np.empty(n, dtype=float)
     dgia_out = np.empty(n, dtype=float)
@@ -261,9 +269,9 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
 
 
 def grid_axes(wfn, spacing=0.20, margin=3.0):
-    if spacing <= 0:
+    if not np.isfinite(spacing) or spacing <= 0:
         raise ValueError("Grid spacing must be positive.")
-    if margin < 0:
+    if not np.isfinite(margin) or margin < 0:
         raise ValueError("Grid margin must be non-negative.")
     if len(wfn.coords) == 0:
         raise ValueError("Wavefunction has no atoms.")
@@ -362,90 +370,6 @@ def field_array(grid, quantity="dg_inter"):
     if quantity == "sign_lambda2_rho":
         return grid.sign_lambda2_rho
     raise ValueError(f"Unknown IGMH quantity: {quantity}")
-
-
-def cache_key(path, fragments, spacing, margin, version=PLUGIN_VERSION):
-    """Return a deterministic SHA-256 cache key for a file and calculation settings."""
-    hasher = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while True:
-            block = handle.read(65536)
-            if not block:
-                break
-            hasher.update(block)
-    meta = {
-        "fragments": [sorted(int(i) for i in g) for g in fragments],
-        "spacing": round(float(spacing), 6),
-        "margin": round(float(margin), 6),
-        "version": str(version),
-    }
-    hasher.update(json.dumps(meta, sort_keys=True, separators=(",", ":")).encode())
-    return hasher.hexdigest()
-
-
-def save_cache(grid, key, cache_dir=None):
-    """Persist *grid* to *cache_dir*/<key>.npz atomically."""
-    if not key:
-        return None
-    base_dir = CACHE_DIR if cache_dir is None else cache_dir
-    target = os.path.join(base_dir, f"{key}.npz")
-    tmp = os.path.join(base_dir, f".{key}.{os.getpid()}.tmp.npz")
-    try:
-        os.makedirs(base_dir, exist_ok=True)
-        np.savez_compressed(
-            tmp,
-            origin=np.asarray(grid.origin, dtype=float),
-            spacing=np.array(float(grid.spacing), dtype=float),
-            fragments_json=np.array(json.dumps(grid.fragments)),
-            rho=np.asarray(grid.rho, dtype=float),
-            dg_inter=np.asarray(grid.dg_inter, dtype=float),
-            dg_intra=np.asarray(grid.dg_intra, dtype=float),
-            dg_total=np.asarray(grid.dg_total, dtype=float),
-            sign_lambda2_rho=np.asarray(grid.sign_lambda2_rho, dtype=float),
-            atom_dg_inter=np.asarray(grid.atom_dg_inter, dtype=float),
-            version=np.array(str(grid.version)),
-        )
-        os.replace(tmp, target)
-        return target
-    except OSError as exc:
-        _LOG.warning("IGMH Analyzer: saving grid cache failed: %s", exc)
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-        return None
-
-
-def load_cache(key, cache_dir=None, version=PLUGIN_VERSION):
-    """Load a cached IgmhGrid for *key* from *cache_dir*, or return None on miss."""
-    if not key:
-        return None
-    base_dir = CACHE_DIR if cache_dir is None else cache_dir
-    target = os.path.join(base_dir, f"{key}.npz")
-    if not os.path.isfile(target):
-        return None
-    try:
-        with np.load(target, allow_pickle=False) as data:
-            cached_ver = str(data["version"].item())
-            if cached_ver != str(version):
-                return None
-            fragments = json.loads(str(data["fragments_json"].item()))
-            return IgmhGrid(
-                origin=np.array(data["origin"], dtype=float),
-                spacing=float(data["spacing"].item()),
-                fragments=[[int(i) for i in g] for g in fragments],
-                rho=np.array(data["rho"], dtype=float),
-                dg_inter=np.array(data["dg_inter"], dtype=float),
-                dg_intra=np.array(data["dg_intra"], dtype=float),
-                dg_total=np.array(data["dg_total"], dtype=float),
-                sign_lambda2_rho=np.array(data["sign_lambda2_rho"], dtype=float),
-                atom_dg_inter=np.array(data["atom_dg_inter"], dtype=float),
-                version=cached_ver,
-            )
-    except (OSError, ValueError, KeyError, EOFError, json.JSONDecodeError) as exc:
-        _LOG.warning("IGMH Analyzer: loading grid cache failed: %s", exc)
-        return None
 
 
 def write_cube(path, wfn, grid, quantity="dg_inter"):
