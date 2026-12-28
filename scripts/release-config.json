@@ -1,0 +1,19 @@
+{
+  "source": "igmh_analyzer/__init__.py",
+  "title": "IGMH Analyzer",
+  "package": "igmh_analyzer",
+  "archive": "igmh_analyzer_{version}.zip",
+  "assets": [
+    "igmh_analyzer_{version}.zip"
+  ],
+  "include": [
+    "README.md",
+    "LICENSE",
+    "COPYING",
+    "LICENSING.md"
+  ],
+  "exclude": [
+    "*/__pycache__/*",
+    "*/.git/*"
+  ]
+}

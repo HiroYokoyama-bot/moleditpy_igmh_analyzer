@@ -1,0 +1,697 @@
+"""Main window and 3D viewer integration for the IGMH Analyzer plugin."""
+
+from __future__ import annotations
+
+import csv
+import logging
+import os
+
+import numpy as np
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from . import PLUGIN_VERSION, igmh, settings
+from .scatter_window import ScatterWindow
+from .wavefunction import BOHR_TO_ANGSTROM, WfnError, read_wfn
+
+_LOG = logging.getLogger(__name__)
+_OVERLAY = "igmh_surface"
+_HOST_MARKS = {
+    "selection_highlight",
+    "measurement_labels",
+    "move_group_highlight",
+    "move_selected_atoms_highlight",
+}
+_SAME_ATOM = 0.01  # Angstrom
+
+
+def discard(window):
+    """Shut down a closed window before releasing it."""
+    window._stop_worker()
+    window.close_scatter()
+    window.timer.stop()
+    window.clear_overlay()
+    window.deleteLater()
+
+
+def build_molecule(wfn):
+    """Build an RDKit 3D molecule from *wfn* with distance-based bonds."""
+    from rdkit import Chem
+    from rdkit.Chem import rdDetermineBonds
+
+    mol = Chem.RWMol()
+    table = Chem.GetPeriodicTable()
+    for symbol in wfn.symbols:
+        try:
+            atomic_num = table.GetAtomicNumber(symbol)
+        except RuntimeError:
+            atomic_num = 0
+        mol.AddAtom(Chem.Atom(atomic_num))
+    conf = Chem.Conformer(len(wfn.symbols))
+    for i, pos in enumerate(wfn.coords * BOHR_TO_ANGSTROM):
+        conf.SetAtomPosition(i, pos.tolist())
+    mol.AddConformer(conf, assignId=True)
+    result = mol.GetMol()
+    try:
+        rdDetermineBonds.DetermineConnectivity(result)
+    except (ValueError, RuntimeError):
+        pass
+    return result
+
+
+def same_geometry(first, second):
+    if first is None or second is None:
+        return False
+    if first.GetNumAtoms() != second.GetNumAtoms():
+        return False
+    if first.GetNumConformers() == 0 or second.GetNumConformers() == 0:
+        return False
+    if [a.GetAtomicNum() for a in first.GetAtoms()] != [
+        a.GetAtomicNum() for a in second.GetAtoms()
+    ]:
+        return False
+    c1 = np.array(first.GetConformer().GetPositions())
+    c2 = np.array(second.GetConformer().GetPositions())
+    return bool(np.allclose(c1, c2, atol=_SAME_ATOM))
+
+
+class _GridWorker(QThread):
+    progressed = Signal(str, float)
+    finished_grid = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, wfn, fragments, spacing, margin, parent=None):
+        super().__init__(parent)
+        self.wfn = wfn
+        self.fragments = fragments
+        self.spacing = spacing
+        self.margin = margin
+
+    def run(self):
+        try:
+            grid = igmh.compute_grid(
+                self.wfn,
+                self.fragments,
+                spacing=self.spacing,
+                margin=self.margin,
+                progress=lambda msg, frac: self.progressed.emit(msg, frac),
+                cancelled=self.isInterruptionRequested,
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            self.failed.emit(str(exc))
+            return
+        if not self.isInterruptionRequested() and grid is not None:
+            self.finished_grid.emit(grid)
+
+
+class IgmhDialog(QDialog):
+    """Main dialog of the IGMH Analyzer plugin."""
+
+    def __init__(self, context, parent=None):
+        super().__init__(parent)
+        self.context = context
+        self.setWindowTitle("IGMH Analyzer")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.Window)
+        self.resize(500, 680)
+
+        self.settings = settings.load_settings()
+        self.wfn = None
+        self.path = ""
+        self.grid = None
+        self._molecule = None
+        self._molecule_actors = {}
+        self._tracked_host = False
+        self._worker = None
+        self._scatter = None
+        self.opening = False
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(250)
+        self.timer.timeout.connect(self.follow_host)
+
+        self._build_ui()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+
+        top = QHBoxLayout()
+        self.open_button = QPushButton("Open WFN/WFX File...")
+        self.open_button.setAutoDefault(False)
+        self.open_button.clicked.connect(self.choose_file)
+        top.addWidget(self.open_button)
+        self.file_label = QLabel("No file opened.")
+        self.file_label.setWordWrap(True)
+        top.addWidget(self.file_label, 1)
+        layout.addLayout(top)
+
+        frag_box = QGroupBox("Fragments (1-based atom indices, ';' between fragments)")
+        frag_layout = QVBoxLayout(frag_box)
+        frag_row = QHBoxLayout()
+        self.frag_edit = QLineEdit()
+        self.frag_edit.setPlaceholderText("e.g. 1-3; 4-6")
+        self.frag_edit.textChanged.connect(self._update_fragment_summary)
+        frag_row.addWidget(self.frag_edit, 1)
+        self.auto_frag_button = QPushButton("Auto-detect")
+        self.auto_frag_button.setAutoDefault(False)
+        self.auto_frag_button.setEnabled(False)
+        self.auto_frag_button.clicked.connect(self.detect_fragments)
+        frag_row.addWidget(self.auto_frag_button)
+        frag_layout.addLayout(frag_row)
+        self.frag_summary = QLabel("Open a file to auto-detect fragments.")
+        self.frag_summary.setWordWrap(True)
+        frag_layout.addWidget(self.frag_summary)
+        layout.addWidget(frag_box)
+
+        grid_box = QGroupBox("3D Grid Calculation")
+        grid_form = QFormLayout(grid_box)
+        self.spacing_spin = QDoubleSpinBox()
+        self.spacing_spin.setRange(0.05, 0.50)
+        self.spacing_spin.setDecimals(2)
+        self.spacing_spin.setSingleStep(0.02)
+        self.spacing_spin.setValue(self.settings["grid_spacing"])
+        grid_form.addRow("Spacing (bohr):", self.spacing_spin)
+
+        self.margin_spin = QDoubleSpinBox()
+        self.margin_spin.setRange(0.5, 10.0)
+        self.margin_spin.setDecimals(1)
+        self.margin_spin.setSingleStep(0.5)
+        self.margin_spin.setValue(self.settings["grid_margin"])
+        grid_form.addRow("Margin (bohr):", self.margin_spin)
+
+        calc_row = QHBoxLayout()
+        self.calc_button = QPushButton("Calculate IGMH Grid")
+        self.calc_button.setAutoDefault(False)
+        self.calc_button.setEnabled(False)
+        self.calc_button.clicked.connect(self.start_calculation)
+        calc_row.addWidget(self.calc_button)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setAutoDefault(False)
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self._stop_worker)
+        calc_row.addWidget(self.cancel_button)
+        grid_form.addRow(calc_row)
+        layout.addWidget(grid_box)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setVisible(False)
+        layout.addWidget(self.progress)
+
+        surf_box = QGroupBox("Isosurface & Appearance")
+        surf_form = QFormLayout(surf_box)
+
+        self.qty_choice = QComboBox()
+        for key, label in settings.QUANTITIES.items():
+            self.qty_choice.addItem(label, key)
+        self.qty_choice.setCurrentIndex(
+            max(0, self.qty_choice.findData(self.settings["quantity"]))
+        )
+        self.qty_choice.currentIndexChanged.connect(
+            lambda _: self.change_settings({"quantity": self.qty_choice.currentData()})
+        )
+        surf_form.addRow("Quantity:", self.qty_choice)
+
+        self.show_check = QCheckBox("Show δg isosurface in 3D view")
+        self.show_check.setChecked(self.settings["show_surface"])
+        self.show_check.toggled.connect(
+            lambda on: self.change_settings({"show_surface": on})
+        )
+        surf_form.addRow(self.show_check)
+
+        self.iso_spin = QDoubleSpinBox()
+        self.iso_spin.setRange(0.0005, 0.50)
+        self.iso_spin.setDecimals(4)
+        self.iso_spin.setSingleStep(0.001)
+        self.iso_spin.setValue(self.settings["isovalue"])
+        self.iso_spin.valueChanged.connect(
+            lambda v: self.change_settings({"isovalue": v})
+        )
+        surf_form.addRow("δg isovalue (a.u.):", self.iso_spin)
+
+        color_range = QHBoxLayout()
+        self.cmin_spin = QDoubleSpinBox()
+        self.cmin_spin.setRange(-0.50, 0.50)
+        self.cmin_spin.setDecimals(3)
+        self.cmin_spin.setSingleStep(0.01)
+        self.cmin_spin.setValue(self.settings["color_min"])
+        self.cmax_spin = QDoubleSpinBox()
+        self.cmax_spin.setRange(-0.50, 0.50)
+        self.cmax_spin.setDecimals(3)
+        self.cmax_spin.setSingleStep(0.01)
+        self.cmax_spin.setValue(self.settings["color_max"])
+        self.cmin_spin.valueChanged.connect(self._on_color_range)
+        self.cmax_spin.valueChanged.connect(self._on_color_range)
+        color_range.addWidget(self.cmin_spin)
+        color_range.addWidget(QLabel("to"))
+        color_range.addWidget(self.cmax_spin)
+        surf_form.addRow("Color range (a.u.):", color_range)
+
+        self.cmap_choice = QComboBox()
+        for key, label in settings.COLORMAPS.items():
+            self.cmap_choice.addItem(label, key)
+        self.cmap_choice.setCurrentIndex(
+            max(0, self.cmap_choice.findData(self.settings["colormap"]))
+        )
+        self.cmap_choice.currentIndexChanged.connect(
+            lambda _: self.change_settings({"colormap": self.cmap_choice.currentData()})
+        )
+        surf_form.addRow("Color map:", self.cmap_choice)
+
+        self.opacity_spin = QDoubleSpinBox()
+        self.opacity_spin.setRange(0.05, 1.0)
+        self.opacity_spin.setDecimals(2)
+        self.opacity_spin.setSingleStep(0.05)
+        self.opacity_spin.setValue(self.settings["opacity"])
+        self.opacity_spin.valueChanged.connect(
+            lambda v: self.change_settings({"opacity": v})
+        )
+        surf_form.addRow("Opacity:", self.opacity_spin)
+
+        self.smooth_check = QCheckBox("Smooth isosurface")
+        self.smooth_check.setChecked(self.settings["smooth"])
+        self.smooth_check.toggled.connect(
+            lambda on: self.change_settings({"smooth": on})
+        )
+        surf_form.addRow(self.smooth_check)
+
+        layout.addWidget(surf_box)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(
+            ["Atom", "Fragment", "δg_inter", "Contribution (%)"]
+        )
+        self.table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        layout.addWidget(self.table, 1)
+
+        bottom = QHBoxLayout()
+        self.scatter_button = QPushButton("2D Scatter Plot...")
+        self.scatter_button.setAutoDefault(False)
+        self.scatter_button.setEnabled(False)
+        self.scatter_button.clicked.connect(self.open_scatter)
+        bottom.addWidget(self.scatter_button)
+        self.export_button = QPushButton("Export Atom Table CSV...")
+        self.export_button.setAutoDefault(False)
+        self.export_button.setEnabled(False)
+        self.export_button.clicked.connect(self.export_table_csv)
+        bottom.addWidget(self.export_button)
+        bottom.addStretch(1)
+        layout.addLayout(bottom)
+
+        self.status = QLabel("Open a .wfn or .wfx file to start.")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+
+    def _on_color_range(self):
+        cmin, cmax = self.cmin_spin.value(), self.cmax_spin.value()
+        if cmin < cmax:
+            self.change_settings({"color_min": cmin, "color_max": cmax})
+
+    def _update_fragment_summary(self):
+        if self.wfn is None:
+            self.frag_summary.setText("Open a file to auto-detect fragments.")
+            return
+        try:
+            groups = igmh.parse_fragments(self.frag_edit.text(), len(self.wfn.symbols))
+        except ValueError as exc:
+            self.frag_summary.setText(f"Invalid fragments: {exc}")
+            return
+        sizes = ", ".join(f"F{i + 1}: {len(g)} atoms" for i, g in enumerate(groups))
+        self.frag_summary.setText(f"{len(groups)} fragment(s) ({sizes})")
+
+    def detect_fragments(self):
+        if self.wfn is None:
+            return
+        groups = igmh.auto_fragments(self.wfn)
+        self.frag_edit.setText(igmh.format_fragments(groups))
+
+    def change_settings(self, patch):
+        self.settings = settings.sanitize({**self.settings, **patch})
+        settings.save_settings(self.settings)
+        if self.grid is not None:
+            self.draw()
+            if self._scatter is not None and self._scatter.isVisible():
+                self._scatter.set_data(self.grid, self.settings, self.path)
+
+    def choose_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Wavefunction File",
+            os.path.dirname(self.path) if self.path else "",
+            "Wavefunction Files (*.wfn *.wfx);;All Files (*)",
+        )
+        if path:
+            self.load_file(path)
+
+    def _prepare_host_for_new_file(self):
+        host = self.context.get_main_window()
+        if host is None:
+            return True
+        if not host.state_manager.check_unsaved_changes():
+            return False
+        self.close_scatter()
+        self.clear_overlay()
+        self.opening = True
+        try:
+            host.edit_actions_manager.clear_all(skip_check=True)
+        finally:
+            self.opening = False
+        return True
+
+    def load_file(self, path, expected=None, fragments_text=None):
+        self._stop_worker()
+        try:
+            wfn = read_wfn(path)
+        except (OSError, WfnError) as exc:
+            QMessageBox.critical(
+                self, "IGMH Analyzer", f"Could not read wavefunction:\n{exc}"
+            )
+            return False
+        if expected is None and not self._prepare_host_for_new_file():
+            return False
+        if expected is not None and not same_geometry(build_molecule(wfn), expected):
+            self.status.setText(
+                f"{os.path.basename(path)} does not match the project molecule."
+            )
+            return False
+        self.close_scatter()
+        self.clear_overlay()
+        self.wfn = wfn
+        self.path = path
+        self.grid = None
+        self.table.setRowCount(0)
+        self.calc_button.setEnabled(True)
+        self.auto_frag_button.setEnabled(True)
+        self.scatter_button.setEnabled(False)
+        self.export_button.setEnabled(False)
+        self.file_label.setText(
+            f"{os.path.basename(path)} ({len(wfn.symbols)} atoms, "
+            f"{wfn.electrons:g} electrons)"
+        )
+        self.file_label.setToolTip(path)
+        if isinstance(fragments_text, str) and fragments_text.strip():
+            self.frag_edit.setText(fragments_text)
+        else:
+            self.detect_fragments()
+        self.show_molecule(expected)
+        self.status.setText("Verify fragments and press Calculate IGMH Grid.")
+        return True
+
+    def show_molecule(self, present=None):
+        from rdkit import Chem
+
+        self._molecule = build_molecule(self.wfn)
+        shown = present
+        if shown is None:
+            shown = Chem.Mol(self._molecule)
+            self.context.current_molecule = shown
+        else:
+            self.context.draw_molecule_3d(shown)
+        self.note_molecule_actors()
+        self.timer.start()
+        self.context.enter_3d_viewer_mode()
+        self.context.reset_3d_camera()
+
+    def _host_actors(self):
+        plotter = self.context.plotter
+        if plotter is None:
+            return {}
+        return {
+            name: actor
+            for name, actor in plotter.actors.items()
+            if name != _OVERLAY and name not in _HOST_MARKS
+        }
+
+    def note_molecule_actors(self):
+        self._molecule_actors = dict(self._host_actors())
+        self._tracked_host = True
+
+    def host_has_redrawn(self):
+        if not self._tracked_host:
+            return False
+        now = self._host_actors()
+        return set(now) != set(self._molecule_actors) or any(
+            now[k] is not self._molecule_actors[k] for k in now
+        )
+
+    def is_shown(self):
+        current = self.context.current_molecule
+        return (
+            self.wfn is not None
+            and current is not None
+            and same_geometry(self._molecule, current)
+        )
+
+    def follow_host(self):
+        if self.wfn is None:
+            self.timer.stop()
+            return
+        if not self.is_shown():
+            self._stop_worker()
+            self.clear_overlay()
+            self.close_scatter()
+            self.wfn = None
+            self.grid = None
+            self.table.setRowCount(0)
+            self.calc_button.setEnabled(False)
+            self.auto_frag_button.setEnabled(False)
+            self.scatter_button.setEnabled(False)
+            self.export_button.setEnabled(False)
+            self.timer.stop()
+            self.status.setText("Another molecule is shown; IGMH results cleared.")
+            return
+        if self.host_has_redrawn():
+            self.note_molecule_actors()
+            if self.grid is not None:
+                self.draw()
+
+    def start_calculation(self):
+        if self.wfn is None or self._worker is not None:
+            return
+        try:
+            fragments = igmh.parse_fragments(
+                self.frag_edit.text(), len(self.wfn.symbols)
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "IGMH Analyzer", f"Invalid fragments:\n{exc}")
+            return
+        spacing = self.spacing_spin.value()
+        margin = self.margin_spin.value()
+        self.settings = settings.sanitize(
+            {**self.settings, "grid_spacing": spacing, "grid_margin": margin}
+        )
+        settings.save_settings(self.settings)
+
+        self.open_button.setEnabled(False)
+        self.calc_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.progress.setValue(0)
+        self.progress.setVisible(True)
+        self.status.setText("Calculating IGMH grid...")
+
+        worker = _GridWorker(self.wfn, fragments, spacing, margin, self)
+        worker.progressed.connect(self._on_progress)
+        worker.finished_grid.connect(self._on_finished)
+        worker.failed.connect(self._on_failed)
+        worker.finished.connect(self._on_worker_done)
+        self._worker = worker
+        worker.start()
+
+    def _on_progress(self, text, frac):
+        self.status.setText(text)
+        self.progress.setValue(round(100 * max(0.0, min(1.0, frac))))
+
+    def _populate_table(self):
+        if self.grid is None or self.wfn is None:
+            self.table.setRowCount(0)
+            return
+        frag_of = {}
+        for f_idx, grp in enumerate(self.grid.fragments):
+            for atom_idx in grp:
+                frag_of[atom_idx] = f"F{f_idx + 1}"
+        pct = self.grid.atom_dg_percent
+        self.table.setRowCount(len(self.wfn.symbols))
+        for i, sym in enumerate(self.wfn.symbols):
+            vals = [
+                f"{sym}{i + 1}",
+                frag_of.get(i, "-"),
+                f"{self.grid.atom_dg_inter[i]:.5f}",
+                f"{pct[i]:.2f}",
+            ]
+            for col, text in enumerate(vals):
+                self.table.setItem(i, col, QTableWidgetItem(text))
+
+    def _on_finished(self, grid):
+        self.grid = grid
+        self._populate_table()
+        self.scatter_button.setEnabled(True)
+        self.export_button.setEnabled(True)
+        nx, ny, nz = grid.shape
+        self.status.setText(
+            f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
+            f"{len(grid.fragments)} fragment(s))."
+        )
+        self.draw()
+        self.context.mark_project_modified()
+        if self._scatter is not None and self._scatter.isVisible():
+            self._scatter.set_data(self.grid, self.settings, self.path)
+
+    def _on_failed(self, message):
+        self.status.setText(f"Calculation failed: {message}")
+        QMessageBox.critical(self, "IGMH Analyzer", f"Calculation failed:\n{message}")
+
+    def _on_worker_done(self):
+        self._worker = None
+        self.progress.setVisible(False)
+        self.open_button.setEnabled(True)
+        self.calc_button.setEnabled(self.wfn is not None)
+        self.cancel_button.setEnabled(False)
+
+    def _stop_worker(self):
+        worker = self._worker
+        if worker is not None:
+            worker.requestInterruption()
+            worker.wait(5000)
+            self._worker = None
+            self.progress.setVisible(False)
+            self.open_button.setEnabled(True)
+            self.calc_button.setEnabled(self.wfn is not None)
+            self.cancel_button.setEnabled(False)
+
+    def clear_overlay(self):
+        plotter = self.context.plotter
+        if plotter is not None:
+            plotter.remove_actor(_OVERLAY, render=False)
+            plotter.render()
+
+    def draw(self):
+        plotter = self.context.plotter
+        if plotter is None:
+            return
+        plotter.remove_actor(_OVERLAY, render=False)
+        if self.grid is None or not self.settings["show_surface"]:
+            plotter.render()
+            return
+        mesh = igmh.isosurface_mesh(
+            self.grid,
+            quantity=self.settings["quantity"],
+            isovalue=self.settings["isovalue"],
+            smooth=self.settings["smooth"],
+        )
+        if mesh is not None:
+            plotter.add_mesh(
+                mesh,
+                name=_OVERLAY,
+                scalars="sign_lambda2_rho",
+                cmap=self.settings["colormap"],
+                clim=[self.settings["color_min"], self.settings["color_max"]],
+                opacity=self.settings["opacity"],
+                show_scalar_bar=True,
+                reset_camera=False,
+                render=False,
+            )
+        plotter.render()
+
+    def open_scatter(self):
+        if self.grid is None:
+            return
+        if self._scatter is None:
+            self._scatter = ScatterWindow(self.settings, self)
+            self._scatter.settings_changed.connect(self.change_settings)
+        self._scatter.set_data(self.grid, self.settings, self.path)
+        self._scatter.show()
+        self._scatter.raise_()
+        self._scatter.activateWindow()
+
+    def close_scatter(self):
+        if self._scatter is not None:
+            self._scatter.close()
+
+    def export_table_csv(self):
+        if self.grid is None or self.wfn is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Atomic δg_inter Contributions",
+            "igmh_atoms.csv",
+            "CSV Files (*.csv);;All Files (*)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as handle:
+                handle.write(f"# IGMH Analyzer v{PLUGIN_VERSION}\n")
+                if self.path:
+                    handle.write(f"# Source: {os.path.basename(self.path)}\n")
+                writer = csv.writer(handle, lineterminator="\n")
+                writer.writerow(["Atom", "Fragment", "dg_inter", "Contribution_%"])
+                for r in range(self.table.rowCount()):
+                    writer.writerow([self.table.item(r, c).text() for c in range(4)])
+        except OSError as exc:
+            QMessageBox.critical(self, "IGMH Analyzer", f"Could not export CSV:\n{exc}")
+
+    def state_for_project(self):
+        if not self.path or not self.is_shown():
+            return {}
+        return {
+            "wfn": self.path,
+            "fragments": self.frag_edit.text(),
+            "options": {
+                k: self.settings[k]
+                for k in (
+                    "grid_spacing",
+                    "grid_margin",
+                    "quantity",
+                    "isovalue",
+                    "color_min",
+                    "color_max",
+                    "colormap",
+                    "opacity",
+                    "smooth",
+                )
+            },
+        }
+
+    def restore(self, path, fragments=None, options=None):
+        self._stop_worker()
+        if isinstance(options, dict):
+            self.settings = settings.sanitize({**self.settings, **options})
+            self.spacing_spin.setValue(self.settings["grid_spacing"])
+            self.margin_spin.setValue(self.settings["grid_margin"])
+            self.iso_spin.setValue(self.settings["isovalue"])
+            self.cmin_spin.setValue(self.settings["color_min"])
+            self.cmax_spin.setValue(self.settings["color_max"])
+            self.opacity_spin.setValue(self.settings["opacity"])
+            self.smooth_check.setChecked(self.settings["smooth"])
+            self.qty_choice.setCurrentIndex(
+                max(0, self.qty_choice.findData(self.settings["quantity"]))
+            )
+        expected = self.context.current_molecule
+        self.load_file(path, expected=expected, fragments_text=fragments)
+
+    def closeEvent(self, event):
+        self._stop_worker()
+        self.close_scatter()
+        self.timer.stop()
+        self.clear_overlay()
+        super().closeEvent(event)
