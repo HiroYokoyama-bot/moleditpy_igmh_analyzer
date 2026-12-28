@@ -1,6 +1,6 @@
 """Free-atom spherically averaged densities for Hirshfeld partitioning.
 
-For Z = 1..57 and 60..66 the radial density is
+For Z = 1..57, 60..66, 81, 87 and 88 the radial density is
 
     rho_Z(r) = sum_k c_k * r**p_k * exp(-r / zeta_k),   p_k in {0, 2},
 
@@ -20,7 +20,7 @@ PySCF via scripts/generate_free_atom_densities.py --refit; the same
 script regenerates them from scratch.  Coefficients are
 renormalized so each element integrates to exactly Z electrons.
 
-For other elements (Z = 58, 59, 67..) a smooth two-shell
+For other elements (Z = 58, 59, 67..80, 82..86, 89..) a smooth two-shell
 Slater-type fallback (core + valence exponential, integrating to
 exactly Z) is used for now; it is a documented approximation, not
 a computed atomic density, so Hirshfeld weights there are less
@@ -36,7 +36,8 @@ from .wavefunction import _ELEMENTS
 
 _SYMBOL_TO_Z = {sym: z for z, sym in enumerate(_ELEMENTS) if sym}
 
-#: (power p, coefficient c, decay length zeta in bohr) terms, Z = 1..57 and 60..66.
+#: (power p, coefficient c, decay length zeta in bohr) terms,
+#: Z = 1..57, 60..66, 81, 87 and 88.
 _FREE_ATOM_TERMS = {
     1: (  # H
         (0, 0.6013349336, 0.01825217366),
@@ -763,6 +764,44 @@ _FREE_ATOM_TERMS = {
         (2, 4.315729166, 0.2847352637),
         (2, 0.02975004744, 0.6242155587),
         (2, 0.02593111841, 0.7595527186),
+    ),
+    81: (  # Tl
+        (0, 96489.2234, 0.015),
+        (2, 3173667.137, 0.02702472346),
+        (2, 95631.88318, 0.03288399638),
+        (2, 33796.28494, 0.0720904812),
+        (2, 8048.234079, 0.08772053215),
+        (2, 172.3519653, 0.1923067774),
+        (2, 30.2121336, 0.2340011132),
+        (2, 1.099987504, 0.4215876916),
+        (2, 0.01122623342, 0.512992784),
+        (2, 0.009590412196, 0.7595527186),
+        (2, 0.0005982666407, 0.9242325416),
+    ),
+    87: (  # Fr
+        (0, 96208.78557, 0.015),
+        (2, 788855.2595, 0.02220945622),
+        (2, 3273536.495, 0.02702472346),
+        (2, 24141.50105, 0.0592453939),
+        (2, 43665.94597, 0.0720904812),
+        (2, 649.518788, 0.1580415415),
+        (2, 6.660305939, 0.3464691653),
+        (2, 0.3967414935, 0.4215876916),
+        (2, 0.005599343699, 0.9242325416),
+        (2, 0.0005363628461, 1.124616857),
+    ),
+    88: (  # Ra
+        (0, 92020.9704, 0.015),
+        (2, 1818190.972, 0.02220945622),
+        (2, 2890187.017, 0.02702472346),
+        (2, 35393.70028, 0.0592453939),
+        (2, 40490.3151, 0.0720904812),
+        (2, 226.1327487, 0.1298816879),
+        (2, 527.7586089, 0.1580415415),
+        (2, 10.08001453, 0.2847352637),
+        (2, 4.10945134, 0.3464691653),
+        (2, 0.02471803792, 0.7595527186),
+        (2, 0.005516239862, 0.9242325416),
     ),
 }
 

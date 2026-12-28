@@ -8,7 +8,7 @@ substitutions (ANO-RCC for UGBS, SFX2C-1e for DKH2), and citations.
 
 ## Done
 
-Z = 1–57 and 60–66 (64 elements). Fitted coefficients are in
+Z = 1–57, 60–66, 81, 87 and 88 (67 elements). Fitted coefficients are in
 `igmh_analyzer/promolecular.py`; raw radial densities (shared `r`
 grid in bohr, `rho_Z<z>` in e/bohr^3, plus method/spin/energy per
 element) are in `free_atom_radial_densities.npz` beside this file
@@ -18,7 +18,10 @@ and can be refitted without PySCF:
 
 ## Remaining
 
-Z = 58, 59 (Ce, Pr — SCF very slow, stopped), 67–94 (Ho–Pu).
+Z = 58, 59 (Ce, Pr — SCF very slow), 67–80 (Ho–Hg), 82–86
+(Pb–Rn) and 89–94 (Ac–Pu). Note: a 300 s per-element timeout was
+hit for Er (68) and Os (76); heavy-element SCFs take roughly
+3–5+ min each on this machine, so budget accordingly.
 These currently use the documented two-shell Slater fallback in
 `promolecular.py`.
 
@@ -30,7 +33,7 @@ slower):
 
     FREE_ATOM_RAW_DIR=raw_parts OMP_NUM_THREADS=1 \
       python scripts/generate_free_atom_densities.py 58 59 67 68 69 70 71 \
-        72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94
+        72 73 74 75 76 77 78 79 80 82 83 84 85 86 89 90 91 92 93 94
 
 Then merge the new `raw_parts/*.npz` into
 `free_atom_radial_densities.npz`, paste the printed coefficient

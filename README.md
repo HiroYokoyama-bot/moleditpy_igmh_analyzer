@@ -38,7 +38,8 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   than the product-rule gradient of wᵢρ; the sum rule
   Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 - Hirshfeld weights use spherically averaged free-atom densities for
-  H–La and Nd–Dy (Z = 1–57, 60–66; remaining elements are being added) computed
+  H–La, Nd–Dy, Tl, Fr and Ra
+  (Z = 1–57, 60–66, 81, 87, 88; remaining elements are being added) computed
   independently for this plugin with PySCF, following the recipe
   published in the Multiwfn manual, section 6.3 (main group
   Z ≤ 18: UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC;

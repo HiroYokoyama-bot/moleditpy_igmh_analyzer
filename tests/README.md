@@ -33,7 +33,8 @@ doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual sec. 3.23.6). This is a
 defined descriptor, not the product-rule gradient of wᵢρ, and the sum
 rule Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 Hirshfeld weights use spherically averaged free-atom densities for
-H–La and Nd–Dy (Z = 1–57, 60–66; remaining elements are being added) computed
+H–La, Nd–Dy, Tl, Fr and Ra (Z = 1–57, 60–66, 81, 87, 88;
+remaining elements are being added) computed
 independently for this plugin with PySCF, following the recipe
 published in the Multiwfn manual, section 6.3 (main group Z ≤ 18:
 UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC; transition
