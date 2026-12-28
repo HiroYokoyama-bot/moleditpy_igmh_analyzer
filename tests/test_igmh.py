@@ -167,7 +167,7 @@ def test_partial_fragment_coverage_dg_inter_matches_subset_definition():
     # dg_inter = |grad_F1| + |grad_F2| - |grad_F1 + grad_F2| (scalar magnitudes)
     rho_ref, grad_ref, _, _ = wfn.derivatives(pts)
     w, gw = promolecular.hirshfeld_weights(wfn, pts)
-    grad_h = w[:, :, None] * grad_ref[:, None, :] + rho_ref[:, None, None] * gw
+    grad_h = w[:, :, None] * grad_ref[:, None, :] - rho_ref[:, None, None] * gw
     g1 = grad_h[:, o_indices[0], :]
     g2 = grad_h[:, o_indices[1], :]
     expected = np.maximum(
@@ -279,7 +279,10 @@ def test_free_atom_densities_integrate_to_z():
 
 
 def test_dg_definitions_are_scalar_magnitude_sums():
-    # Lu & Chen (2022): dg_total = sum_i |grad rho_i^H| - |grad rho| and
+    # Lu & Chen (2022) + erratum (ChemRxiv 2022,
+    # doi:10.26434/chemrxiv-2022-g1m34): grad rho_i^H :=
+    # w_i grad rho - rho grad w_i (minus sign, not the product rule);
+    # dg_total = sum_i |grad rho_i^H| - |grad rho| and
     # dg_inter = sum_A |grad rho_A| - |grad rho| for full coverage.
     wfn = load("water_dimer.wfn")
     groups = igmh.auto_fragments(wfn)
@@ -287,7 +290,7 @@ def test_dg_definitions_are_scalar_magnitude_sums():
     _rho, dgi, dgia, dgt, _sl2, _asum = igmh.evaluate_points(wfn, pts, groups)
     rho, grad, _hess, _ = wfn.derivatives(pts)
     w, gw = promolecular.hirshfeld_weights(wfn, pts)
-    grad_h = w[:, :, None] * grad[:, None, :] + rho[:, None, None] * gw
+    grad_h = w[:, :, None] * grad[:, None, :] - rho[:, None, None] * gw
     grad_norm = np.linalg.norm(grad, axis=1)
     expected_total = np.maximum(
         np.linalg.norm(grad_h, axis=2).sum(axis=1) - grad_norm, 0.0
@@ -301,6 +304,11 @@ def test_dg_definitions_are_scalar_magnitude_sums():
     assert dgia == pytest.approx(
         np.maximum(expected_total - expected_inter, 0.0), rel=1e-12
     )
+    # Sum rule holds for the minus-sign form too: sum_i w_i == 1 and
+    # sum_i grad(w_i) == 0, so sum_i grad rho_i^H == grad rho.
+    assert w.sum(axis=1) == pytest.approx(np.ones(len(pts)), abs=1e-12)
+    assert np.abs(gw.sum(axis=1)).max() < 1e-12
+    assert grad_h.sum(axis=1) == pytest.approx(grad, abs=1e-12)
 
 
 def test_chunk_and_bool_index_validation():

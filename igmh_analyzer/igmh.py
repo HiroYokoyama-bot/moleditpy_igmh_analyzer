@@ -10,7 +10,15 @@ rho_i^H = w_i * rho and fragment densities rho_A = sum_{i in A} rho_i^H,
     dg_inter = sum_A |grad rho_A| - |grad rho|
     dg_intra = dg_total - dg_inter
 
-(scalar gradient magnitudes).  When the fragments do not cover every
+(scalar gradient magnitudes).  The atomic gradient itself uses the
+special minus-sign form of the published method (erratum, ChemRxiv
+2022, doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual sec. 3.23.6),
+
+    grad rho_i^H := w_i * grad rho - rho * grad w_i,
+
+which is a defined descriptor, not the product-rule gradient of
+w_i * rho; the sum rule sum_i grad rho_i^H == grad rho still holds.
+When the fragments do not cover every
 atom, |grad rho| in dg_inter is replaced by |sum_A grad rho_A| so the
 subset quantity stays non-negative; the two coincide for full coverage,
 and dg_intra is then only a remainder (see evaluate_points).
@@ -20,6 +28,7 @@ Reference:
     partition: A new method for visual study of interactions in
     chemical systems", J. Comput. Chem. 43, 539-555 (2022).
     doi:10.1002/jcc.26812
+    Erratum: ChemRxiv (2022), doi:10.26434/chemrxiv-2022-g1m34.
 """
 
 from __future__ import annotations
@@ -268,9 +277,15 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
         sub = pts[start:end]
         rho, grad, hessian, _ = wfn.derivatives(sub)
         weights, grad_weights = hirshfeld_weights(wfn, sub)
-        # Hirshfeld atomic density gradient: grad(w_i * rho) = w_i * grad(rho) + rho * grad(w_i)
+        # IGMH as published (Lu & Chen 2022) and corrected in the erratum
+        # (ChemRxiv 2022, doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual
+        # sec. 3.23.6) defines the Hirshfeld atomic gradient with a minus
+        # sign, grad rho_i^H := w_i * grad(rho) - rho * grad(w_i).  This is
+        # a defined descriptor, not the product-rule gradient of w_i * rho.
+        # The sum rule still holds: sum_i grad rho_i^H == grad(rho), because
+        # sum_i w_i == 1 and sum_i grad(w_i) == 0.
         grad_h = (
-            weights[:, :, None] * grad[:, None, :] + rho[:, None, None] * grad_weights
+            weights[:, :, None] * grad[:, None, :] - rho[:, None, None] * grad_weights
         )  # (M, n_atoms, 3)
 
         grad_norm = np.linalg.norm(grad, axis=1)

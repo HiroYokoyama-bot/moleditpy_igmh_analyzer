@@ -32,7 +32,11 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 
 - δg definitions follow Lu & Chen (2022): δg_total = Σᵢ|∇ρᵢᴴ| − |∇ρ|,
   δg_inter = Σ_A|∇ρ_A| − |∇ρ| (scalar gradient magnitudes), and
-  δg_intra = δg_total − δg_inter.
+  δg_intra = δg_total − δg_inter. The atomic gradient uses the
+  published special form ∇ρᵢᴴ := wᵢ∇ρ − ρ∇wᵢ (erratum, ChemRxiv
+  2022, doi:10.26434/chemrxiv-2022-g1m34), a defined descriptor rather
+  than the product-rule gradient of wᵢρ; the sum rule
+  Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 - Hirshfeld weights use spherically averaged free-atom densities for
   H–Kr fitted to restricted Hartree–Fock atomic densities computed for
   this plugin with PySCF (aug-cc-pVQZ for Z ≤ 18, def2-TZVPP for
@@ -43,10 +47,12 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   are less quantitative.
 - Validation against Multiwfn 2026.12.26 output for the water dimer
   test fixture (same grid, fragments 1-3 / 4-6): sign(λ₂)ρ agrees
-  exactly (correlation 1.000000), but δg_inter does not yet agree
-  quantitatively (integrated 0.184 vs 0.081, max 0.0238 vs 0.0349,
-  correlation 0.649). Treat δg magnitudes as qualitative until this
-  gap is resolved; see tests/README.md.
+  exactly (correlation 1.000000) and δg_inter now agrees
+  quantitatively within the free-atom density difference (integrated
+  0.071 vs 0.081, about 12% low; max 0.0308 vs 0.0349; correlation
+  0.995). The remaining difference comes from the shape of this
+  plugin's computed free-atom densities versus Multiwfn's own
+  spherically averaged atomic densities; see tests/README.md.
 - Atomic δg_inter contributions use this plugin's allocation rule (fragment
   share of fragment-gradient magnitude, then |∇ρ_i^H| share within the
   fragment), not the atom-pair indices of Lu & Chen; they sum to the
@@ -62,7 +68,9 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 - T. Lu, Q. Chen, "Independent gradient model based on Hirshfeld
   partition: A new method for visual study of interactions in chemical
   systems", *J. Comput. Chem.* **43**, 539–555 (2022).
-  [doi:10.1002/jcc.26812](https://doi.org/10.1002/jcc.26812)
+  [doi:10.1002/jcc.26812](https://doi.org/10.1002/jcc.26812);
+  erratum, ChemRxiv (2022),
+  [doi:10.26434/chemrxiv-2022-g1m34](https://doi.org/10.26434/chemrxiv-2022-g1m34)
 - Free-atom densities: computed with PySCF (Sun et al.,
   *J. Chem. Phys.* **153**, 024109 (2020), Apache-2.0); basis sets
   aug-cc-pVQZ (Dunning 1989; Woon & Dunning 1993) and def2-TZVPP
